@@ -116,6 +116,44 @@ export default function CalGPTLanding({
 
       {/* DOCTOR CONSULTATION */}
 
+<section className="doctor">
+  <div className="doctor-icon">🩺</div>
+
+  <div className="doctor-content">
+    <small className="doctor-label">
+      CALGPT CLINICAL CARE · AGES 18+
+    </small>
+
+    <h2>Your health. Your doctor.</h2>
+
+    <p>
+      Connect with a qualified doctor for personalised
+      healthcare, metabolic health assessments and
+      medical weight management support.
+    </p>
+
+    <div className="clinical-services">
+      <span>✓ Medical assessment</span>
+      <span>✓ Metabolic health</span>
+      <span>✓ Treatment options</span>
+      <span>✓ Follow-up care</span>
+    </div>
+
+    <button
+      type="button"
+      className="lime"
+      onClick={onConsultation}
+    >
+      Book a doctor consultation →
+    </button>
+
+    <p className="clinical-note">
+      Treatment and medication are subject to
+      clinical assessment and doctor approval.
+    </p>
+  </div>
+</section>
+
       <section className="doctor">
         <div className="doctor-icon">🩺</div>
 
