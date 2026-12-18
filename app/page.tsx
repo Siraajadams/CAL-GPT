@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import CalGPTLanding from "./components/CalGPTLanding";
 const countries = [
   { name: "South Africa", code: "+27" },
   { name: "United Kingdom", code: "+44" },
@@ -270,6 +271,8 @@ export default function Page() {
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>([]);
   const [activityUpdates, setActivityUpdates] = useState<any[]>([]);
   const [login, setLogin] = useState({ email: "", password: "" });
+  const [showPassword, setShowPassword] = useState(false);
+  useEffect(() => { if (screen !== "login") setShowPassword(false); }, [screen]);
   const [resetEmail, setResetEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [aiStatus, setAiStatus] = useState("Upload a meal photo, then tap Submit image for AI analysis.");
@@ -428,6 +431,10 @@ export default function Page() {
   }
 
   function submitEnrollment() {
+    if (!calcAge(profile.dob) || Number(calcAge(profile.dob)) < 18) {
+      alert("Adult enrolment is available from age 18. The adolescent programme is under development.");
+      return;
+    }
     if (!profile.fullName || !profile.email || !profile.password || !profile.dob || !profile.mobile || !profile.consent) {
       alert("Please complete name, DOB, email, password, mobile and consent.");
       return;
@@ -1004,59 +1011,20 @@ export default function Page() {
       color: "#0f172a",
       fontFamily: "Arial, sans-serif",
     }}>
-      <div style={{ maxWidth: 480, margin: "0 auto", paddingBottom: 94 }}>
+      <div style={{ maxWidth: screen === "landing" ? 1440 : 480, margin: "0 auto", paddingBottom: screen === "landing" ? 0 : 94 }}>
         {screen === "landing" && (
-          <section style={{
-            minHeight: "100vh",
-            background: "linear-gradient(160deg,#041014,#0f172a 55%,#064e3b)",
-            padding: 24,
-            color: "white",
-          }}>
-            <h1 style={{ fontSize: 46, marginBottom: 8 }}>CalGPT</h1>
-            <p style={{ color: "#bbf7d0", fontWeight: 800 }}>AI nutrition EHR and calorie tracker</p>
+          <CalGPTLanding onEnroll={() => setScreen("enroll")} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => setScreen("consultation")} isStandalone={isStandalone} />
+        )}
 
-            <div style={{ ...cardStyle, background: "rgba(255,255,255,0.10)", color: "white" }}>
-              <h2 style={{ fontSize: 36, lineHeight: 1.05 }}>Fight food noise. Build healthier habits.</h2>
-              <p style={{ color: "#e2e8f0", marginTop: 16 }}>
-                Anyone in the world can click the link and use CalGPT. Capture meals, identify food groups, track BMI, sleep, weight and generate patient progress reports.
-              </p>
-
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginTop: 24 }}>
-                {["📸 Food AI", "🩺 EHR", "📊 Reports"].map((item) => (
-                  <div key={item} style={{
-                    background: "white",
-                    color: "#0f172a",
-                    borderRadius: 22,
-                    padding: 14,
-                    textAlign: "center",
-                    fontWeight: 900,
-                  }}>
-                    {item}
-                  </div>
-                ))}
-              </div>
-
-              <button style={{ ...buttonStyle, marginTop: 28 }} onClick={() => setScreen("enroll")}>First-time enrolment</button>
-              <button style={{ ...buttonStyle, marginTop: 12, background: "transparent", border: "1px solid white", boxShadow: "none" }} onClick={() => setScreen("login")}>Login</button>
-              <button style={{ ...buttonStyle, marginTop: 12, background: "rgba(255,255,255,0.16)", border: "1px solid rgba(255,255,255,.45)", boxShadow: "none" }} onClick={() => setScreen("reset")}>Forgot / reset password</button>
-              <button style={{ ...buttonStyle, marginTop: 12, background: "rgba(187,247,208,0.16)", border: "1px solid rgba(187,247,208,.55)", boxShadow: "none" }} onClick={installApp}>
-                {isStandalone ? "CalGPT is installed" : "Download app icon"}
-              </button>
-
-              <div style={{ marginTop: 22, textAlign: "center", fontSize: 14 }}>
-                <a href="/privacy-policy" style={{ color: "#bbf7d0", marginRight: 16, textDecoration: "none", fontWeight: 800 }}>
-                  Privacy Policy
-                </a>
-                <a href="/terms-and-conditions" style={{ color: "#bbf7d0", textDecoration: "none", fontWeight: 800 }}>
-                  Terms & Conditions
-                </a>
-              </div>
+        {screen === "consultation" && (
+          <section style={{ padding: 24 }}>
+            <button style={darkButtonStyle} onClick={() => setScreen("landing")}>← Back to CalGPT</button>
+            <h1>Doctor consultation</h1>
+            <div style={{ ...cardStyle, background: "#E9E2FB" }}><h2>Teen health (12–17)</h2><p>Dedicated adolescent clinical care is under development.</p></div>
+            <div style={{ ...cardStyle, background: "#DCEEE0" }}><h2>Adult health (18+)</h2><p>Speak to a qualified doctor about metabolic health and appropriate treatment options.</p>
+              {process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL ? <a style={{ ...buttonStyle, display: "block", boxSizing: "border-box", textAlign: "center", textDecoration: "none" }} href={process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL}>Continue to doctor booking</a> : <p>Online booking is not yet available.</p>}
             </div>
-
-            <div style={{ ...cardStyle, color: "#0f172a" }}>
-              <h2>About us</h2>
-              <p>CalGPT was built for people struggling to fight the food noise, trying to eat healthier, and hopefully lose weight in a practical and supportive way.</p>
-            </div>
+            <p>All treatment decisions require an individual clinical assessment. This service is not for emergencies.</p>
           </section>
         )}
 
@@ -1069,7 +1037,12 @@ export default function Page() {
                 <input style={inputStyle} value={login.email} onChange={(e) => setLogin({ ...login, email: e.target.value })} />
               </label>
               <label style={labelStyle}>Password
-                <input style={inputStyle} type="password" value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} />
+                <div style={{ position: "relative" }}>
+                  <input style={{ ...inputStyle, boxSizing: "border-box", paddingRight: 55 }} type={showPassword ? "text" : "password"} autoComplete="current-password" value={login.password} onChange={(e) => setLogin({ ...login, password: e.target.value })} />
+                  <button type="button" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword(v => !v)} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", border: 0, background: "transparent", color: "#147D64", cursor: "pointer" }}>
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>{showPassword && <path d="M3 3l18 18"/>}</svg>
+                  </button>
+                </div>
               </label>
               <button style={buttonStyle} onClick={loginUser}>Login</button>
               <button style={{ ...buttonStyle, marginTop: 12, background: "#0f172a" }} onClick={() => setScreen("reset")}>Forgot / reset password</button>
@@ -1150,6 +1123,7 @@ export default function Page() {
               <p style={{ color: "#bbf7d0", fontWeight: 900 }}>Home</p>
               <h1 style={{ fontSize: 36 }}>{profile.fullName || "Patient"}</h1>
               <p>{profile.goal} • BMI {bmi || "--"} • Sleep: {avgSleep}</p>
+              <button style={{ ...buttonStyle, background: "#DCF9A3", color: "#153E37", marginTop: 14 }} onClick={() => setScreen("consultation")}>Doctor consultation</button>
               <button style={{ ...buttonStyle, background: "white", color: "#0f172a", marginTop: 14, boxShadow: "none" }} onClick={logout}>Logout</button>
             </div>
 
@@ -1382,7 +1356,7 @@ export default function Page() {
           </section>
         )}
 
-        {!["landing", "login", "enroll"].includes(screen) && (
+        {["dashboard", "ehr", "scanner", "planner", "report"].includes(screen) && (
           <nav style={{
             position: "fixed",
             bottom: 0,
