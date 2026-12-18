@@ -2,6 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import CalGPTLanding from "./components/CalGPTLanding";
+import EnrollmentAge, { calculateAge } from "./components/EnrollmentAge";
+import TeenPreview from "./components/TeenPreview";
 const countries = [
   { name: "South Africa", code: "+27" },
   { name: "United Kingdom", code: "+44" },
@@ -81,13 +83,8 @@ type BeforeInstallPromptEvent = Event & {
 
 
 function calcAge(dob: string) {
-  if (!dob) return "";
-  const birth = new Date(dob);
-  const today = new Date();
-  let age = today.getFullYear() - birth.getFullYear();
-  const m = today.getMonth() - birth.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
-  return age > 0 ? String(age) : "";
+  const age = calculateAge(dob);
+  return age === null ? "" : String(age);
 }
 
 function cleanAIText(text: string) {
@@ -266,6 +263,56 @@ function fileToBase64(file: File): Promise<string> {
 export default function Page() {
   const [screen, setScreen] = useState("landing");
   const [profile, setProfile] = useState<Profile>(defaultProfile);
+  const [guardian, setGuardian] = useState({ name: "", relationship: "", mobile: "", email: "" });
+  const [demoConsent, setDemoConsent] = useState(false);
+  const age = calculateAge(profile.dob);
+  const isTeen = age !== null && age >= 12 && age < 18;
+  const isAdult = age !== null && age >= 18;
+  // Preview only: never activate for real patients. No minor data is persisted.
+  const teenDemo = process.env.NEXT_PUBLIC_CALGPT_TEEN_DEMO === "true";
+
+  function changeEnrollmentDOB(dob: string) {
+    const next = calculateAge(dob);
+    const group = (v: number | null) => v === null || v < 12 ? "none" : v < 18 ? "teen" : "adult";
+    setProfile(p => group(calculateAge(p.dob)) === group(next)
+      ? { ...p, dob, age: next === null ? "" : String(next), consent: false }
+      : { ...defaultProfile, dob, age: next === null ? "" : String(next) });
+    setGuardian({ name: "", relationship: "", mobile: "", email: "" });
+    setDemoConsent(false);
+  }
+
+  function beginEnrollment() {
+    setProfile({ ...defaultProfile });
+    setMeals([]);
+    setWeights([]);
+    setSleepRecords([]);
+    setActivityUpdates([]);
+    setGuardian({ name: "", relationship: "", mobile: "", email: "" });
+    setDemoConsent(false);
+    setScreen("enroll");
+  }
+
+  function closeEnrollment() {
+    setProfile({ ...defaultProfile });
+    setGuardian({ name: "", relationship: "", mobile: "", email: "" });
+    setDemoConsent(false);
+    setScreen("landing");
+  }
+
+  function previewTeenEnrollment() {
+    if (!teenDemo || !isTeen || !demoConsent) return;
+    if (!profile.fullName.trim() || !profile.email.trim() || !profile.mobile.trim() ||
+        !guardian.name.trim() || !guardian.relationship || !guardian.mobile.trim() || !guardian.email.trim()) {
+      alert("Complete the fictional patient and caregiver details for this preview.");
+      return;
+    }
+    // Discard all preview form data before showing the educational dashboard.
+    setProfile({ ...defaultProfile });
+    setGuardian({ name: "", relationship: "", mobile: "", email: "" });
+    setDemoConsent(false);
+    setScreen("teen-preview");
+  }
+
   const [meals, setMeals] = useState<MealRecord[]>([]);
   const [weights, setWeights] = useState<WeightRecord[]>([]);
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>([]);
@@ -295,23 +342,6 @@ export default function Page() {
   });
 
   useEffect(() => {
-    const saved = localStorage.getItem("calgpt_ehr");
-    if (saved) {
-      try {
-        const data = JSON.parse(saved);
-        setProfile(data.profile || defaultProfile);
-        setMeals(data.meals || []);
-        setWeights(data.weights || []);
-        setSleepRecords(data.sleepRecords || []);
-        setActivityUpdates(data.activityUpdates || []);
-        setScreen("dashboard");
-      } catch {
-        localStorage.removeItem("calgpt_ehr");
-      }
-    }
-  }, []);
-
-  useEffect(() => {
     const standalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as any).standalone === true;
@@ -328,21 +358,6 @@ export default function Page() {
     return () => {
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
     };
-  }, []);
-
-  useEffect(() => {
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const lastShown = localStorage.getItem("calgpt_morning_reminder");
-    const hour = new Date().getHours();
-
-    if (hour >= 6 && hour <= 11 && lastShown !== todayKey) {
-      setTimeout(() => {
-        alert(
-          "Good morning! Remember to log your meals, water intake, sleep and weight update in CalGPT today."
-        );
-        localStorage.setItem("calgpt_morning_reminder", todayKey);
-      }, 1200);
-    }
   }, []);
 
   useEffect(() => {
@@ -405,6 +420,8 @@ export default function Page() {
     nextSleep = sleepRecords,
     nextActivity = activityUpdates
   ) {
+    const storedAge = calculateAge(nextProfile.dob);
+    if (storedAge === null || storedAge < 18) return;
     localStorage.setItem("calgpt_ehr", JSON.stringify({
       profile: nextProfile,
       meals: nextMeals,
@@ -427,12 +444,18 @@ export default function Page() {
   }
 
   function logout() {
+    setProfile({ ...defaultProfile });
+    setMeals([]);
+    setWeights([]);
+    setSleepRecords([]);
+    setActivityUpdates([]);
+    setLogin({ email: "", password: "" });
     setScreen("landing");
   }
 
   function submitEnrollment() {
-    if (!calcAge(profile.dob) || Number(calcAge(profile.dob)) < 18) {
-      alert("Adult enrolment is available from age 18. The adolescent programme is under development.");
+    if (!isAdult) {
+      alert("This legacy enrolment is available only to adults. Teen registration requires the secure consent pathway.");
       return;
     }
     if (!profile.fullName || !profile.email || !profile.password || !profile.dob || !profile.mobile || !profile.consent) {
@@ -443,6 +466,14 @@ export default function Page() {
       alert("Passwords do not match.");
       return;
     }
+    try {
+      const existing = JSON.parse(localStorage.getItem("calgpt_ehr") || "null");
+      if (existing?.profile?.consent && existing.profile?.email) {
+        alert("A completed profile is already saved on this device. Please log in instead. Do not overwrite another patient’s records.");
+        setScreen("login");
+        return;
+      }
+    } catch { alert("The saved profile could not be read. Please seek support before enrolling."); return; }
     const nextProfile = { ...profile, age: calcAge(profile.dob), bmi, createdAt: new Date().toISOString() };
     const firstWeight = [{ date: today, weight: Number(profile.weight || 0), bmi: Number(calcBMI(profile.weight, profile.height) || 0) }];
     const firstSleep = [{ date: today, hours: profile.sleepAverage, value: sleepCategoryToHours(profile.sleepAverage) }];
@@ -455,7 +486,8 @@ export default function Page() {
 
   function loginUser() {
     const saved = JSON.parse(localStorage.getItem("calgpt_ehr") || "null");
-    if (saved?.profile?.email === login.email && saved?.profile?.password === login.password) {
+    const savedAge = calculateAge(saved?.profile?.dob || "");
+    if (savedAge !== null && savedAge >= 18 && saved?.profile?.email === login.email && saved?.profile?.password === login.password) {
       setProfile(saved.profile);
       setMeals(saved.meals || []);
       setWeights(saved.weights || []);
@@ -468,66 +500,7 @@ export default function Page() {
   }
 
   function resetPassword() {
-    if (!resetEmail || !newPassword) {
-      alert("Enter your email and a new password.");
-      return;
-    }
-
-    const saved = JSON.parse(localStorage.getItem("calgpt_ehr") || "null");
-
-    if (!saved?.profile?.email) {
-      const starterProfile = {
-        ...defaultProfile,
-        email: resetEmail,
-        password: newPassword,
-        confirmPassword: newPassword,
-        country: "South Africa",
-        dialCode: "+27",
-      };
-
-      localStorage.setItem(
-        "calgpt_ehr",
-        JSON.stringify({
-          profile: starterProfile,
-          meals: [],
-          weights: [],
-          sleepRecords: [],
-          activityUpdates: [],
-        })
-      );
-
-      setProfile(starterProfile);
-      setMeals([]);
-      setWeights([]);
-      setSleepRecords([]);
-      setActivityUpdates([]);
-
-      alert("Password created on this device. Please complete your enrolment profile.");
-      setScreen("enroll");
-      return;
-    }
-
-    if (saved.profile.email.toLowerCase() !== resetEmail.toLowerCase()) {
-      alert(
-        "This email does not match the saved profile on this device. For privacy, each device keeps its own local profile. New users can complete first-time enrolment."
-      );
-      return;
-    }
-
-    const updatedProfile = {
-      ...saved.profile,
-      password: newPassword,
-      confirmPassword: newPassword,
-    };
-
-    localStorage.setItem(
-      "calgpt_ehr",
-      JSON.stringify({ ...saved, profile: updatedProfile })
-    );
-
-    setProfile(updatedProfile);
-    alert("Password reset successful on this device. You can now login with your new password.");
-    setScreen("login");
+    alert("Password reset requires verified email authentication. Please contact support.");
   }
 
   async function handleImageChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -889,6 +862,9 @@ export default function Page() {
 
   const inputStyle: React.CSSProperties = {
     width: "100%",
+    boxSizing: "border-box",
+    color: "#153E37",
+    colorScheme: "light",
     padding: 16,
     borderRadius: 20,
     border: "1px solid #dbe3ea",
@@ -1013,23 +989,26 @@ export default function Page() {
     }}>
       <div style={{ maxWidth: screen === "landing" ? 1440 : 480, margin: "0 auto", paddingBottom: screen === "landing" ? 0 : 94 }}>
         {screen === "landing" && (
-          <CalGPTLanding onEnroll={() => setScreen("enroll")} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => setScreen("consultation")} isStandalone={isStandalone} />
+          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => setScreen("consultation")} isStandalone={isStandalone} />
         )}
 
-        {screen === "consultation" && (
-          <section style={{ padding: 24 }}>
-            <button style={darkButtonStyle} onClick={() => setScreen("landing")}>← Back to CalGPT</button>
-            <h1>Doctor consultation</h1>
-            <div style={{ ...cardStyle, background: "#E9E2FB" }}><h2>Teen health (12–17)</h2><p>Dedicated adolescent clinical care is under development.</p></div>
-            <div style={{ ...cardStyle, background: "#DCEEE0" }}><h2>Adult health (18+)</h2><p>Speak to a qualified doctor about metabolic health and appropriate treatment options.</p>
-              {process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL ? <a style={{ ...buttonStyle, display: "block", boxSizing: "border-box", textAlign: "center", textDecoration: "none" }} href={process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL}>Continue to doctor booking</a> : <p>Online booking is not yet available.</p>}
+        {screen === "consultation" && isAdult && (
+          <section style={{ padding: 16, color: "#153E37", background: "#FFFAF2", minHeight: "100dvh" }}>
+            <button style={darkButtonStyle} onClick={() => setScreen("dashboard")}>← Back to My CalGPT</button>
+            <h1>Meet your doctor</h1>
+            <div style={{ ...cardStyle, background: "#DCEEE0", color: "#20583E" }}>
+              <h2>Adult health</h2><p>Speak to a qualified doctor about your health and appropriate treatment options.</p>
+              {process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL ? <a style={{ ...buttonStyle, display: "block", boxSizing: "border-box", textAlign: "center", textDecoration: "none" }} href={process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL}>Book a doctor consultation →</a> : <p role="status">Online booking is not yet available.</p>}
             </div>
-            <p>All treatment decisions require an individual clinical assessment. This service is not for emergencies.</p>
+            <p>All treatment decisions require individual clinical assessment. Not for emergencies.</p>
           </section>
         )}
 
+        {screen === "teen-preview" && teenDemo && <TeenPreview onBack={closeEnrollment} />}
+
         {screen === "login" && (
           <section style={{ padding: 24 }}>
+            <button style={darkButtonStyle} onClick={() => setScreen("landing")}>← Back to CalGPT</button>
             <h1 style={{ fontSize: 38 }}>Login</h1>
             <p>Access your saved CalGPT EHR.</p>
             <div style={cardStyle}>
@@ -1053,7 +1032,7 @@ export default function Page() {
         {screen === "reset" && (
           <section style={{ padding: 24 }}>
             <h1 style={{ fontSize: 38 }}>Reset password</h1>
-            <p>Reset or create a password for the profile saved on this device. New users can create a password and then complete enrolment.</p>
+            <p>Password reset is unavailable until verified email authentication is implemented.</p>
             <div style={cardStyle}>
               <label style={labelStyle}>Registered email
                 <input style={inputStyle} value={resetEmail} onChange={(e) => setResetEmail(e.target.value)} />
@@ -1068,19 +1047,29 @@ export default function Page() {
         )}
 
         {screen === "enroll" && (
-          <section style={{ padding: 20 }}>
-            <h1 style={{ fontSize: 36 }}>First-time enrolment</h1>
-            <p>Create your patient profile and EHR.</p>
-            <div style={cardStyle}>
+          <section style={{ padding: 16, color: "#153E37", background: "#FFFAF2" }}>
+            <button type="button" style={darkButtonStyle} onClick={closeEnrollment}>← Back to CalGPT</button>
+            <h1 style={{ fontSize: 30 }}>First-time enrolment</h1>
+            <p>One enrolment form for every health journey.</p>
+            <EnrollmentAge dob={profile.dob} onChange={changeEnrollmentDOB} />
+            {age !== null && age < 12 && <p role="status">CalGPT is not currently available to children under 12.</p>}
+            {isTeen && !teenDemo && <div style={{ ...cardStyle, color: "#493676", background: "#E9E2FB" }}>
+              <h2>Teen health (12–17)</h2>
+              <p>Secure adolescent registration is being prepared. You will use this same form, with caregiver details and an age-appropriate consent process where required.</p>
+              <p>No personal or medical details are being collected at this stage.</p>
+              <button type="button" style={darkButtonStyle} onClick={closeEnrollment}>Back to home</button>
+            </div>}
+            {isTeen && teenDemo && <p style={{ background: "#E9E2FB", padding: 12, borderRadius: 12, fontWeight: 700 }}>TEST MODE — use fictional details only. Nothing will be saved.</p>}
+            {(isAdult || (isTeen && teenDemo)) && <div style={cardStyle}>
+              <h2 style={{ fontSize: 20 }}>2. Patient details</h2>
               <label style={labelStyle}>Full name<input style={inputStyle} value={profile.fullName} onChange={(e) => setProfile({ ...profile, fullName: e.target.value })} /></label>
-              <label style={labelStyle}>Date of birth<input style={inputStyle} type="date" value={profile.dob} onChange={(e) => setProfile({ ...profile, dob: e.target.value })} /></label>
-              <label style={labelStyle}>Age<input style={inputStyle} value={calcAge(profile.dob)} readOnly /></label>
               <label style={labelStyle}>Gender<select style={inputStyle} value={profile.gender} onChange={(e) => setProfile({ ...profile, gender: e.target.value })}><option>Male</option><option>Female</option><option>Other</option></select></label>
               <label style={labelStyle}>Email<input style={inputStyle} value={profile.email} onChange={(e) => setProfile({ ...profile, email: e.target.value })} /></label>
               <label style={labelStyle}>Country<select style={inputStyle} value={profile.country} onChange={(e) => setProfile({ ...profile, country: e.target.value })}>{countries.map((c) => <option key={c.name}>{c.name}</option>)}</select></label>
               <label style={labelStyle}>Dialling code<input style={inputStyle} value={profile.dialCode} readOnly /></label>
               <label style={labelStyle}>Mobile number<input style={inputStyle} value={profile.mobile} onChange={(e) => setProfile({ ...profile, mobile: e.target.value })} /></label>
               <label style={labelStyle}>Address<input style={inputStyle} value={profile.address} onChange={(e) => setProfile({ ...profile, address: e.target.value })} /></label>
+              {isAdult && <>
               <label style={labelStyle}>Weight kg<input style={inputStyle} value={profile.weight} onChange={(e) => setProfile({ ...profile, weight: e.target.value })} /></label>
               <label style={labelStyle}>Height cm<input style={inputStyle} value={profile.height} onChange={(e) => setProfile({ ...profile, height: e.target.value })} /></label>
               <label style={labelStyle}>Target weight kg<input style={inputStyle} value={(profile as any).targetWeight} onChange={(e) => setProfile({ ...profile, targetWeight: e.target.value } as any)} /></label>
@@ -1093,16 +1082,32 @@ export default function Page() {
                 <p>{bmiLabel(bmi)}</p>
               </div>
 
-              <label style={labelStyle}>Sleep per night average<select style={inputStyle} value={profile.sleepAverage} onChange={(e) => setProfile({ ...profile, sleepAverage: e.target.value })}>{sleepOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
+              </>}
+              <label style={labelStyle}>Sleep per night average<select style={inputStyle} value={profile.sleepAverage} onChange={(e) => setProfile({ ...profile, sleepAverage: e.target.value })}>{(isTeen ? ["Select", "Less than 8 hours", "8 to 10 hours", "More than 10 hours"] : sleepOptions).map((x) => <option key={x}>{x}</option>)}</select></label>
+              {isAdult && <>
               <label style={labelStyle}>Goal<select style={inputStyle} value={profile.goal} onChange={(e) => setProfile({ ...profile, goal: e.target.value })}><option>Weight loss</option><option>Maintain weight</option><option>Muscle gain</option><option>Medical nutrition support</option></select></label>
+              </>}
               <label style={labelStyle}>Activity level<select style={inputStyle} value={profile.activity} onChange={(e) => setProfile({ ...profile, activity: e.target.value })}><option>Sedentary</option><option>Light</option><option>Moderate</option><option>Active</option></select></label>
               <label style={labelStyle}>Allergies<select style={inputStyle} value={profile.allergies} onChange={(e) => setProfile({ ...profile, allergies: e.target.value })}>{allergyOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
               <label style={labelStyle}>Exercise history<select style={inputStyle} value={profile.exerciseHistory} onChange={(e) => setProfile({ ...profile, exerciseHistory: e.target.value })}>{exerciseOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
+              {isAdult && <>
               <label style={labelStyle}>Eating habits<select style={inputStyle} value={profile.eatingHabits} onChange={(e) => setProfile({ ...profile, eatingHabits: e.target.value })}>{eatingHabitOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
+              </>}
               <label style={labelStyle}>Medical conditions<input style={inputStyle} value={profile.conditions} onChange={(e) => setProfile({ ...profile, conditions: e.target.value })} /></label>
               <label style={labelStyle}>Current medication<input style={inputStyle} value={profile.medications} onChange={(e) => setProfile({ ...profile, medications: e.target.value })} /></label>
               <label style={labelStyle}>Water intake<select style={inputStyle} value={profile.waterIntake} onChange={(e) => setProfile({ ...profile, waterIntake: e.target.value })}>{waterOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
 
+              {isTeen && teenDemo && <div style={{ background: "#E9E2FB", borderRadius: 18, padding: 14, margin: "18px 0", color: "#493676" }}>
+                <h2 style={{ fontSize: 20 }}>3. Parent / guardian / caregiver</h2>
+                <p>Fictional details for the demo. In the live service, consent and caregiver involvement must be assessed and verified as appropriate.</p>
+                <label style={labelStyle}>Full name<input autoComplete="off" style={inputStyle} value={guardian.name} onChange={e=>setGuardian({...guardian,name:e.target.value})} /></label>
+                <label style={labelStyle}>Relationship<select style={inputStyle} value={guardian.relationship} onChange={e=>setGuardian({...guardian,relationship:e.target.value})}><option value="">Select relationship</option><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other caregiver</option></select></label>
+                <label style={labelStyle}>Mobile<input autoComplete="off" type="tel" style={inputStyle} value={guardian.mobile} onChange={e=>setGuardian({...guardian,mobile:e.target.value})}/></label>
+                <label style={labelStyle}>Email<input autoComplete="off" type="email" style={inputStyle} value={guardian.email} onChange={e=>setGuardian({...guardian,email:e.target.value})}/></label>
+                <label style={{display:"flex",gap:10,alignItems:"flex-start"}}><input type="checkbox" checked={demoConsent} onChange={e=>setDemoConsent(e.target.checked)}/>I understand this is a fictional test, not a valid clinical or data-processing consent record.</label>
+                <button type="button" style={{...buttonStyle,marginTop:12,background:"#66519A"}} onClick={previewTeenEnrollment}>Preview My CalGPT →</button>
+              </div>}
+              {isAdult && <>
               <label style={{ display: "flex", gap: 10, marginBottom: 18 }}>
                 <input type="checkbox" checked={profile.consent} onChange={(e) => setProfile({ ...profile, consent: e.target.checked })} />
                 <span>
@@ -1113,11 +1118,12 @@ export default function Page() {
               <label style={labelStyle}>Create password<input style={inputStyle} type="password" value={profile.password} onChange={(e) => setProfile({ ...profile, password: e.target.value })} /></label>
               <label style={labelStyle}>Confirm password<input style={inputStyle} type="password" value={profile.confirmPassword} onChange={(e) => setProfile({ ...profile, confirmPassword: e.target.value })} /></label>
               <button style={buttonStyle} onClick={submitEnrollment}>Submit enrolment</button>
-            </div>
+              </>}
+            </div>}
           </section>
         )}
 
-        {screen === "dashboard" && (
+        {screen === "dashboard" && isAdult && (
           <section style={{ padding: 20 }}>
             <div style={{ ...cardStyle, background: "linear-gradient(135deg,#061115,#064e3b)", color: "white" }}>
               <p style={{ color: "#bbf7d0", fontWeight: 900 }}>Home</p>
@@ -1160,7 +1166,7 @@ export default function Page() {
           </section>
         )}
 
-        {screen === "ehr" && (
+        {screen === "ehr" && isAdult && (
           <section style={{ padding: 20 }}>
             <h1 style={{ fontSize: 36 }}>Patient EHR</h1>
             <div style={cardStyle}>
@@ -1193,7 +1199,7 @@ export default function Page() {
           </section>
         )}
 
-        {screen === "scanner" && (
+        {screen === "scanner" && isAdult && (
           <section style={{ padding: 20 }}>
             <h1 style={{ fontSize: 36 }}>Meal Photo Scanner</h1>
 
@@ -1282,7 +1288,7 @@ export default function Page() {
           </section>
         )}
 
-        {screen === "planner" && (
+        {screen === "planner" && isAdult && (
           <section style={{ padding: 20 }}>
             <h1 style={{ fontSize: 36 }}>AI Weekly Meal Planner</h1>
             <p>Based on {profile.goal}, BMI {bmi || "--"}, {profile.activity} activity and your uploaded calorie tracker patterns.</p>
@@ -1333,7 +1339,7 @@ export default function Page() {
           </section>
         )}
 
-        {screen === "report" && (
+        {screen === "report" && isAdult && (
           <section style={{ padding: 20 }}>
             <h1 style={{ fontSize: 36 }}>Monthly Report</h1>
             <div style={cardStyle}>
@@ -1356,7 +1362,7 @@ export default function Page() {
           </section>
         )}
 
-        {["dashboard", "ehr", "scanner", "planner", "report"].includes(screen) && (
+        {isAdult && ["dashboard", "ehr", "scanner", "planner", "report"].includes(screen) && (
           <nav style={{
             position: "fixed",
             bottom: 0,
