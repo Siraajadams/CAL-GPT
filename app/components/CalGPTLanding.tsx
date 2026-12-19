@@ -14,6 +14,7 @@ export default function CalGPTLanding({
   onLogin,
   onReset,
   onInstall,
+  onConsultation,
   isStandalone,
 }: Props) {
   return (
@@ -26,35 +27,22 @@ export default function CalGPTLanding({
       <section className="hero">
         <div>
           <small>HEALTH AT EVERY STAGE</small>
-
           <h1>
             Be healthy.
             <br />
             <span>Be yourself.</span>
           </h1>
-
           <p>
             Nutrition, wellbeing and professional
             healthcare for teens and adults.
           </p>
-
-          <button
-            className="primary"
-            type="button"
-            onClick={onEnroll}
-          >
+          <button className="primary" type="button" onClick={onEnroll}>
             First-time enrolment →
           </button>
-
-          <button
-            className="outline"
-            type="button"
-            onClick={onLogin}
-          >
+          <button className="outline" type="button" onClick={onLogin}>
             Already a member? Login
           </button>
         </div>
-
         <img
           className="hero-image"
           src="/images/calgpt-hero.jpg"
@@ -63,7 +51,6 @@ export default function CalGPTLanding({
       </section>
 
       <h2>Health for every generation</h2>
-
       <section className="programmes">
         <article className="teen">
           <img
@@ -71,17 +58,13 @@ export default function CalGPTLanding({
             alt="Teenage friends outdoors"
             loading="lazy"
           />
-
           <div className="content">
             <small>AGES 12–17</small>
             <h3>🌱 Teen health</h3>
-            <p>
-              Nutrition education, sleep, movement
-              and wellbeing.
-            </p>
+            <p>Nutrition education, sleep, movement and wellbeing.</p>
             <small>
-              Adolescent enrolment and clinical
-              services are being prepared.
+              Adolescent enrolment and clinical services
+              are being prepared.
             </small>
           </div>
         </article>
@@ -92,7 +75,6 @@ export default function CalGPTLanding({
             alt="Adults walking outdoors"
             loading="lazy"
           />
-
           <div className="content">
             <small>AGES 18+</small>
             <h3>💚 Adult health</h3>
@@ -100,6 +82,19 @@ export default function CalGPTLanding({
               Personalised nutrition, metabolic
               health and professional healthcare.
             </p>
+
+            <div className="doctor-card">
+              <h3>🩺 Meet your doctor</h3>
+              <p>Virtual GP consultation</p>
+              <strong className="consultation-price">R250</strong>
+              <button
+                className="primary"
+                type="button"
+                onClick={onConsultation}
+              >
+                View GP consultation →
+              </button>
+            </div>
           </div>
         </article>
       </section>
@@ -118,20 +113,13 @@ export default function CalGPTLanding({
         <button type="button" onClick={onReset}>
           Forgot / reset password
         </button>
-
         <button type="button" onClick={onInstall}>
-          {isStandalone
-            ? "CalGPT is installed"
-            : "Install CalGPT"}
+          {isStandalone ? "CalGPT is installed" : "Install CalGPT"}
         </button>
-
         <p>CalGPT · Videomed</p>
-
         <a href="/privacy-policy">Privacy Policy</a>
         {" · "}
-        <a href="/terms-and-conditions">
-          Terms &amp; Conditions
-        </a>
+        <a href="/terms-and-conditions">Terms &amp; Conditions</a>
       </footer>
 
       <style jsx>{`
@@ -151,19 +139,13 @@ export default function CalGPTLanding({
           min-width: 0;
         }
 
-        header,
-        section,
-        footer,
-        .cg > h2 {
+        header, section, footer, .cg > h2 {
           max-width: 1040px;
           margin-left: auto;
           margin-right: auto;
         }
 
-        header {
-          margin-bottom: 26px;
-        }
-
+        header { margin-bottom: 26px; }
         header strong {
           font-size: 30px;
           letter-spacing: -1px;
@@ -176,10 +158,7 @@ export default function CalGPTLanding({
           color: inherit;
         }
 
-        header small,
-        .hero small {
-          color: #147d64;
-        }
+        header small, .hero small { color: #147d64; }
 
         .hero {
           display: grid;
@@ -196,9 +175,7 @@ export default function CalGPTLanding({
           margin: 12px 0;
         }
 
-        h1 span {
-          color: #147d64;
-        }
+        h1 span { color: #147d64; }
 
         h2 {
           font-size: clamp(22px, 3vw, 30px);
@@ -207,10 +184,7 @@ export default function CalGPTLanding({
           margin-bottom: 12px;
         }
 
-        h3 {
-          font-size: 21px;
-          margin: 8px 0;
-        }
+        h3 { font-size: 21px; margin: 8px 0; }
 
         p {
           font-size: 16px;
@@ -227,29 +201,20 @@ export default function CalGPTLanding({
           padding: 12px 16px;
         }
 
-        button:focus-visible,
-        a:focus-visible {
+        button:focus-visible, a:focus-visible {
           outline: 3px solid #7356a8;
           outline-offset: 3px;
         }
 
-        .primary,
-        .outline {
+        .primary, .outline {
           width: 100%;
           display: block;
           margin-top: 10px;
           border: 1px solid #147d64;
         }
 
-        .primary {
-          background: #147d64;
-          color: white;
-        }
-
-        .outline {
-          background: transparent;
-          color: #147d64;
-        }
+        .primary { background: #147d64; color: white; }
+        .outline { background: transparent; color: #147d64; }
 
         .hero-image {
           display: block;
@@ -261,8 +226,7 @@ export default function CalGPTLanding({
 
         .programmes {
           display: grid;
-          grid-template-columns:
-            repeat(2, minmax(0, 1fr));
+          grid-template-columns: repeat(2, minmax(0, 1fr));
           gap: 16px;
           margin-bottom: 24px;
         }
@@ -280,23 +244,29 @@ export default function CalGPTLanding({
           object-position: center 25%;
         }
 
-        .content {
-          padding: 18px;
+        .content { padding: 18px; }
+        .content p { margin-bottom: 8px; }
+        .teen { background: #e9e2fb; color: #493676; }
+        .adult { background: #dceee0; color: #20583e; }
+
+        .doctor-card {
+          background: #ffffff;
+          border-radius: 16px;
+          padding: 16px;
+          margin-top: 16px;
+          border: 1px solid #c9dfd0;
         }
 
-        .content p {
-          margin-bottom: 8px;
+        .doctor-card h3 { margin-top: 0; color: #153e37; }
+
+        .consultation-price {
+          display: block;
+          font-size: 28px;
+          color: #147d64;
+          margin: 10px 0;
         }
 
-        .teen {
-          background: #e9e2fb;
-          color: #493676;
-        }
-
-        .adult {
-          background: #dceee0;
-          color: #20583e;
-        }
+        .doctor-card button { width: 100%; }
 
         .about {
           background: #f1f5e9;
@@ -304,13 +274,8 @@ export default function CalGPTLanding({
           padding: 18px;
         }
 
-        .about h2 {
-          margin-top: 0;
-        }
-
-        .about p {
-          margin-bottom: 0;
-        }
+        .about h2 { margin-top: 0; }
+        .about p { margin-bottom: 0; }
 
         footer {
           text-align: center;
@@ -326,18 +291,11 @@ export default function CalGPTLanding({
           color: #147d64;
         }
 
-        footer a {
-          color: #147d64;
-        }
+        footer a { color: #147d64; }
 
         @media (max-width: 700px) {
-          header {
-            margin-bottom: 20px;
-          }
-
-          header strong {
-            font-size: 26px;
-          }
+          header { margin-bottom: 20px; }
+          header strong { font-size: 26px; }
 
           .hero {
             grid-template-columns: minmax(0, 1fr);
@@ -345,47 +303,21 @@ export default function CalGPTLanding({
             margin-bottom: 22px;
           }
 
-          h1 {
-            font-size: clamp(34px, 9vw, 44px);
-          }
-
-          p {
-            font-size: 15px;
-          }
-
-          .hero-image {
-            height: 180px;
-          }
-
-          .programmes {
-            gap: 10px;
-          }
-
-          .programmes img {
-            height: 100px;
-          }
-
-          .content {
-            padding: 12px;
-          }
-
-          .content h3 {
-            font-size: 17px;
-          }
-
-          .content p {
-            font-size: 13px;
-          }
+          h1 { font-size: clamp(34px, 9vw, 44px); }
+          p { font-size: 15px; }
+          .hero-image { height: 180px; }
+          .programmes { gap: 10px; }
+          .programmes img { height: 100px; }
+          .content { padding: 12px; }
+          .content h3 { font-size: 17px; }
+          .content p { font-size: 13px; }
+          .doctor-card { padding: 12px; }
+          .doctor-card button { white-space: normal; }
         }
 
         @media (max-width: 340px) {
-          .programmes {
-            grid-template-columns: 1fr;
-          }
-
-          .programmes img {
-            height: 130px;
-          }
+          .programmes { grid-template-columns: 1fr; }
+          .programmes img { height: 130px; }
         }
       `}</style>
     </div>
