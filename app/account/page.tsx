@@ -1,4 +1,4 @@
-account/page.tsx"use client";
+"use client";
 
 import {
   useState,
