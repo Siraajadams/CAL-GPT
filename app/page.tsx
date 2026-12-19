@@ -1051,6 +1051,21 @@ export default function Page() {
         {screen === "consultation" && (
           <>
             <GPConsultationForm
+              initialPatient={
+                consultationBack === "dashboard" && isAdult
+                  ? {
+                      firstName: profile.fullName.trim().split(/\s+/)[0] || "",
+                      surname: profile.fullName.trim().split(/\s+/).slice(1).join(" "),
+                      dob: profile.dob,
+                      gender: profile.gender,
+                      mobile: profile.mobile,
+                      email: profile.email,
+                      conditions: profile.conditions,
+                      medications: profile.medications,
+                      allergies: profile.allergies,
+                    }
+                  : undefined
+              }
               onBack={() => setScreen(consultationBack === "dashboard" && isAdult ? "dashboard" : "landing")}
             />
             <div style={{ padding: 16, textAlign: "center", background: "#F5F8F4" }}>
