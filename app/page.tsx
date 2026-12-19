@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import CalGPTLanding from "./components/CalGPTLanding";
 import EnrollmentAge, { calculateAge } from "./components/EnrollmentAge";
 import TeenPreview from "./components/TeenPreview";
+import GPConsultationForm from "./components/GPConsultationForm";
 const countries = [
   { name: "South Africa", code: "+27" },
   { name: "United Kingdom", code: "+44" },
@@ -260,8 +261,63 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function VisiblePasswordField({
+  id, title, value, onChange, inputStyle, labelStyle,
+}: {
+  id: string;
+  title: string;
+  value: string;
+  onChange: (value: string) => void;
+  inputStyle: React.CSSProperties;
+  labelStyle: React.CSSProperties;
+}) {
+  const [visible, setVisible] = useState(false);
+
+  return (
+    <div style={labelStyle}>
+      <label htmlFor={id}>{title}</label>
+      <div style={{ position: "relative" }}>
+        <input
+          id={id}
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          style={{ ...inputStyle, boxSizing: "border-box", paddingRight: 78 }}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <button
+          type="button"
+          aria-pressed={visible}
+          aria-label={visible ? `Hide ${title.toLowerCase()}` : `Show ${title.toLowerCase()}`}
+          onClick={() => setVisible((current) => !current)}
+          style={{
+            position: "absolute",
+            right: 12,
+            top: "50%",
+            transform: "translateY(-50%)",
+            border: 0,
+            background: "transparent",
+            color: "#147D64",
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+        >
+          {visible ? "Hide" : "Show"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Page() {
   const [screen, setScreen] = useState("landing");
+  const [consultationBack, setConsultationBack] = useState<"landing" | "dashboard">("landing");
+
+  function openConsultation(from: "landing" | "dashboard") {
+    // The consultation form currently displays fictional data only.
+    setConsultationBack(from);
+    setScreen("consultation");
+  }
   const [profile, setProfile] = useState<Profile>(defaultProfile);
   const [guardian, setGuardian] = useState({ name: "", relationship: "", mobile: "", email: "" });
   const [demoConsent, setDemoConsent] = useState(false);
@@ -989,19 +1045,20 @@ export default function Page() {
     }}>
       <div style={{ maxWidth: screen === "landing" ? 1440 : 480, margin: "0 auto", paddingBottom: screen === "landing" ? 0 : 94 }}>
         {screen === "landing" && (
-          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => setScreen("consultation")} isStandalone={isStandalone} />
+          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => openConsultation("landing")} isStandalone={isStandalone} />
         )}
 
-        {screen === "consultation" && isAdult && (
-          <section style={{ padding: 16, color: "#153E37", background: "#FFFAF2", minHeight: "100dvh" }}>
-            <button style={darkButtonStyle} onClick={() => setScreen("dashboard")}>← Back to My CalGPT</button>
-            <h1>Meet your doctor</h1>
-            <div style={{ ...cardStyle, background: "#DCEEE0", color: "#20583E" }}>
-              <h2>Adult health</h2><p>Speak to a qualified doctor about your health and appropriate treatment options.</p>
-              {process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL ? <a style={{ ...buttonStyle, display: "block", boxSizing: "border-box", textAlign: "center", textDecoration: "none" }} href={process.env.NEXT_PUBLIC_CALGPT_ADULT_BOOKING_URL}>Book a doctor consultation →</a> : <p role="status">Online booking is not yet available.</p>}
+        {screen === "consultation" && (
+          <>
+            <GPConsultationForm
+              onBack={() => setScreen(consultationBack === "dashboard" && isAdult ? "dashboard" : "landing")}
+            />
+            <div style={{ padding: 16, textAlign: "center", background: "#F5F8F4" }}>
+              <a href="/account" style={{ color: "#147D64", fontWeight: 700 }}>
+                Open secure account pilot
+              </a>
             </div>
-            <p>All treatment decisions require individual clinical assessment. Not for emergencies.</p>
-          </section>
+          </>
         )}
 
         {screen === "teen-preview" && teenDemo && <TeenPreview onBack={closeEnrollment} />}
@@ -1011,6 +1068,10 @@ export default function Page() {
             <button style={darkButtonStyle} onClick={() => setScreen("landing")}>← Back to CalGPT</button>
             <h1 style={{ fontSize: 38 }}>Login</h1>
             <p>Access your saved CalGPT EHR.</p>
+            <p role="note" style={{ background: "#FFF0CF", padding: 12, borderRadius: 12 }}>
+              Legacy device-only demonstration. Use fictional details and a test password only.
+              <a href="/account" style={{ color: "#147D64", display: "block", marginTop: 8, fontWeight: 700 }}>Secure account pilot</a>
+            </p>
             <div style={cardStyle}>
               <label style={labelStyle}>Email
                 <input style={inputStyle} value={login.email} onChange={(e) => setLogin({ ...login, email: e.target.value })} />
@@ -1060,6 +1121,9 @@ export default function Page() {
               <button type="button" style={darkButtonStyle} onClick={closeEnrollment}>Back to home</button>
             </div>}
             {isTeen && teenDemo && <p style={{ background: "#E9E2FB", padding: 12, borderRadius: 12, fontWeight: 700 }}>TEST MODE — use fictional details only. Nothing will be saved.</p>}
+            {isAdult && <p role="note" style={{ background: "#FFF0CF", padding: 12, borderRadius: 12, fontWeight: 700 }}>
+              Legacy demonstration only — use fictional details and a test password. This form saves details on this device. For secure enrolment, use the <a href="/account" style={{ color: "#147D64" }}>secure account pilot</a>.
+            </p>}
             {(isAdult || (isTeen && teenDemo)) && <div style={cardStyle}>
               <h2 style={{ fontSize: 20 }}>2. Patient details</h2>
               <label style={labelStyle}>Full name<input style={inputStyle} value={profile.fullName} onChange={(e) => setProfile({ ...profile, fullName: e.target.value })} /></label>
@@ -1115,8 +1179,27 @@ export default function Page() {
                 </span>
               </label>
 
-              <label style={labelStyle}>Create password<input style={inputStyle} type="password" value={profile.password} onChange={(e) => setProfile({ ...profile, password: e.target.value })} /></label>
-              <label style={labelStyle}>Confirm password<input style={inputStyle} type="password" value={profile.confirmPassword} onChange={(e) => setProfile({ ...profile, confirmPassword: e.target.value })} /></label>
+              <VisiblePasswordField
+                id="enrol-password"
+                title="Create password"
+                value={profile.password}
+                onChange={(value) => setProfile((p) => ({ ...p, password: value }))}
+                inputStyle={inputStyle}
+                labelStyle={labelStyle}
+              />
+              <VisiblePasswordField
+                id="enrol-confirm-password"
+                title="Confirm password"
+                value={profile.confirmPassword}
+                onChange={(value) => setProfile((p) => ({ ...p, confirmPassword: value }))}
+                inputStyle={inputStyle}
+                labelStyle={labelStyle}
+              />
+              {profile.confirmPassword && (
+                <p role="status" style={{ fontSize: 13, color: profile.password === profile.confirmPassword ? "#15803d" : "#b91c1c" }}>
+                  {profile.password === profile.confirmPassword ? "Passwords match" : "Passwords do not match"}
+                </p>
+              )}
               <button style={buttonStyle} onClick={submitEnrollment}>Submit enrolment</button>
               </>}
             </div>}
@@ -1129,7 +1212,7 @@ export default function Page() {
               <p style={{ color: "#bbf7d0", fontWeight: 900 }}>Home</p>
               <h1 style={{ fontSize: 36 }}>{profile.fullName || "Patient"}</h1>
               <p>{profile.goal} • BMI {bmi || "--"} • Sleep: {avgSleep}</p>
-              <button style={{ ...buttonStyle, background: "#DCF9A3", color: "#153E37", marginTop: 14 }} onClick={() => setScreen("consultation")}>Doctor consultation</button>
+              <button style={{ ...buttonStyle, background: "#DCF9A3", color: "#153E37", marginTop: 14 }} onClick={() => openConsultation("dashboard")}>Doctor consultation</button>
               <button style={{ ...buttonStyle, background: "white", color: "#0f172a", marginTop: 14, boxShadow: "none" }} onClick={logout}>Logout</button>
             </div>
 
