@@ -1045,7 +1045,7 @@ export default function Page() {
     }}>
       <div style={{ maxWidth: screen === "landing" ? 1440 : 480, margin: "0 auto", paddingBottom: screen === "landing" ? 0 : 94 }}>
         {screen === "landing" && (
-          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => setScreen("login")} onReset={() => setScreen("reset")} onInstall={installApp} onConsultation={() => openConsultation("landing")} isStandalone={isStandalone} />
+          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => window.location.assign("/account")} onReset={() => window.location.assign("/account")} onInstall={installApp} onConsultation={() => openConsultation("landing")} isStandalone={isStandalone} />
         )}
 
         {screen === "consultation" && (
