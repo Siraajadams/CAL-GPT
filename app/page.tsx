@@ -469,22 +469,9 @@ export default function Page() {
       : "Your target appears within a practical weekly weight-loss range.";
 
 
-  function saveEHR(
-    nextProfile = profile,
-    nextMeals = meals,
-    nextWeights = weights,
-    nextSleep = sleepRecords,
-    nextActivity = activityUpdates
-  ) {
-    const storedAge = calculateAge(nextProfile.dob);
-    if (storedAge === null || storedAge < 18) return;
-    localStorage.setItem("calgpt_ehr", JSON.stringify({
-      profile: nextProfile,
-      meals: nextMeals,
-      weights: nextWeights,
-      sleepRecords: nextSleep,
-      activityUpdates: nextActivity,
-    }));
+  function saveEHR(..._args: unknown[]) {
+    // Legacy browser persistence disabled. Dashboard storage requires Supabase integration.
+    return;
   }
 
   async function installApp() {
@@ -509,54 +496,12 @@ export default function Page() {
     setScreen("landing");
   }
 
-  function submitEnrollment() {
-    if (!isAdult) {
-      alert("This legacy enrolment is available only to adults. Teen registration requires the secure consent pathway.");
-      return;
-    }
-    if (!profile.fullName || !profile.email || !profile.password || !profile.dob || !profile.mobile || !profile.consent) {
-      alert("Please complete name, DOB, email, password, mobile and consent.");
-      return;
-    }
-    if (profile.password !== profile.confirmPassword) {
-      alert("Passwords do not match.");
-      return;
-    }
-    try {
-      const existing = JSON.parse(localStorage.getItem("calgpt_ehr") || "null");
-      if (existing?.profile?.consent && existing.profile?.email) {
-        alert("A completed profile is already saved on this device. Please log in instead. Do not overwrite another patient’s records.");
-        setScreen("login");
-        return;
-      }
-    } catch { alert("The saved profile could not be read. Please seek support before enrolling."); return; }
-    const nextProfile = { ...profile, age: calcAge(profile.dob), bmi, createdAt: new Date().toISOString() };
-    const firstWeight = [{ date: today, weight: Number(profile.weight || 0), bmi: Number(calcBMI(profile.weight, profile.height) || 0) }];
-    const firstSleep = [{ date: today, hours: profile.sleepAverage, value: sleepCategoryToHours(profile.sleepAverage) }];
-    setProfile(nextProfile);
-    setWeights(firstWeight);
-    setSleepRecords(firstSleep);
-    saveEHR(nextProfile, meals, firstWeight, firstSleep, activityUpdates);
-    setScreen("dashboard");
-  }
-
   function loginUser() {
-    const saved = JSON.parse(localStorage.getItem("calgpt_ehr") || "null");
-    const savedAge = calculateAge(saved?.profile?.dob || "");
-    if (savedAge !== null && savedAge >= 18 && saved?.profile?.email === login.email && saved?.profile?.password === login.password) {
-      setProfile(saved.profile);
-      setMeals(saved.meals || []);
-      setWeights(saved.weights || []);
-      setSleepRecords(saved.sleepRecords || []);
-      setActivityUpdates(saved.activityUpdates || []);
-      setScreen("dashboard");
-    } else {
-      alert("Login failed. Please check your email and password.");
-    }
+    window.location.assign("/account");
   }
 
   function resetPassword() {
-    alert("Password reset requires verified email authentication. Please contact support.");
+    window.location.assign("/account");
   }
 
   async function handleImageChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -1045,7 +990,7 @@ export default function Page() {
     }}>
       <div style={{ maxWidth: screen === "landing" ? 1440 : 480, margin: "0 auto", paddingBottom: screen === "landing" ? 0 : 94 }}>
         {screen === "landing" && (
-          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => window.location.assign("/account")} onReset={() => window.location.assign("/account")} onInstall={installApp} onConsultation={() => openConsultation("landing")} isStandalone={isStandalone} />
+          <CalGPTLanding onEnroll={beginEnrollment} onLogin={() => window.location.assign("/account")} onReset={() => window.location.assign("/account")} onInstall={installApp} onConsultation={() => window.location.assign("/account")} isStandalone={isStandalone} />
         )}
 
         {screen === "consultation" && (
@@ -1129,94 +1074,18 @@ export default function Page() {
             <p>One enrolment form for every health journey.</p>
             <EnrollmentAge dob={profile.dob} onChange={changeEnrollmentDOB} />
             {age !== null && age < 12 && <p role="status">CalGPT is not currently available to children under 12.</p>}
-            {isTeen && !teenDemo && <div style={{ ...cardStyle, color: "#493676", background: "#E9E2FB" }}>
+            {isTeen && <div style={{ ...cardStyle, color: "#493676", background: "#E9E2FB" }}>
               <h2>Teen health (12–17)</h2>
-              <p>Secure adolescent registration is being prepared. You will use this same form, with caregiver details and an age-appropriate consent process where required.</p>
-              <p>No personal or medical details are being collected at this stage.</p>
-              <button type="button" style={darkButtonStyle} onClick={closeEnrollment}>Back to home</button>
+              <p>Patient age: {age} years</p>
+              <p>A parent or guardian can initiate registration. Appropriate consent and authority checks are required before a teen profile is activated.</p>
+              <button type="button" style={{ ...buttonStyle, background: "#66519A" }} onClick={() => window.location.assign("/account?mode=signup&kind=guardian")}>Start teen registration →</button>
+              <button type="button" style={{ ...darkButtonStyle, marginTop: 12 }} onClick={closeEnrollment}>Back to home</button>
             </div>}
-            {isTeen && teenDemo && <p style={{ background: "#E9E2FB", padding: 12, borderRadius: 12, fontWeight: 700 }}>TEST MODE — use fictional details only. Nothing will be saved.</p>}
-            {isAdult && <p role="note" style={{ background: "#FFF0CF", padding: 12, borderRadius: 12, fontWeight: 700 }}>
-              Legacy demonstration only — use fictional details and a test password. This form saves details on this device. For secure enrolment, use the <a href="/account" style={{ color: "#147D64" }}>secure account pilot</a>.
-            </p>}
-            {(isAdult || (isTeen && teenDemo)) && <div style={cardStyle}>
-              <h2 style={{ fontSize: 20 }}>2. Patient details</h2>
-              <label style={labelStyle}>Full name<input style={inputStyle} value={profile.fullName} onChange={(e) => setProfile({ ...profile, fullName: e.target.value })} /></label>
-              <label style={labelStyle}>Gender<select style={inputStyle} value={profile.gender} onChange={(e) => setProfile({ ...profile, gender: e.target.value })}><option>Male</option><option>Female</option><option>Other</option></select></label>
-              <label style={labelStyle}>Email<input style={inputStyle} value={profile.email} onChange={(e) => setProfile({ ...profile, email: e.target.value })} /></label>
-              <label style={labelStyle}>Country<select style={inputStyle} value={profile.country} onChange={(e) => setProfile({ ...profile, country: e.target.value })}>{countries.map((c) => <option key={c.name}>{c.name}</option>)}</select></label>
-              <label style={labelStyle}>Dialling code<input style={inputStyle} value={profile.dialCode} readOnly /></label>
-              <label style={labelStyle}>Mobile number<input style={inputStyle} value={profile.mobile} onChange={(e) => setProfile({ ...profile, mobile: e.target.value })} /></label>
-              <label style={labelStyle}>Address<input style={inputStyle} value={profile.address} onChange={(e) => setProfile({ ...profile, address: e.target.value })} /></label>
-              {isAdult && <>
-              <label style={labelStyle}>Weight kg<input style={inputStyle} value={profile.weight} onChange={(e) => setProfile({ ...profile, weight: e.target.value })} /></label>
-              <label style={labelStyle}>Height cm<input style={inputStyle} value={profile.height} onChange={(e) => setProfile({ ...profile, height: e.target.value })} /></label>
-              <label style={labelStyle}>Target weight kg<input style={inputStyle} value={(profile as any).targetWeight} onChange={(e) => setProfile({ ...profile, targetWeight: e.target.value } as any)} /></label>
-              <label style={labelStyle}>Target date<input style={inputStyle} type="date" value={(profile as any).targetDate} onChange={(e) => setProfile({ ...profile, targetDate: e.target.value } as any)} /></label>
-              <label style={labelStyle}>Dietary preference<select style={inputStyle} value={(profile as any).dietaryPreference} onChange={(e) => setProfile({ ...profile, dietaryPreference: e.target.value } as any)}><option>Balanced</option><option>High protein</option><option>Lower carb</option><option>Vegetarian</option><option>Budget friendly</option><option>South African foods</option></select></label>
-
-              <div style={{ background: "linear-gradient(135deg,#ecfdf5,#dbeafe)", borderRadius: 24, padding: 20, marginBottom: 18 }}>
-                <p style={{ fontWeight: 900 }}>BMI</p>
-                <p style={{ fontSize: 50, fontWeight: 950, color: "#22c55e", margin: 0 }}>{bmi || "--"}</p>
-                <p>{bmiLabel(bmi)}</p>
-              </div>
-
-              </>}
-              <label style={labelStyle}>Sleep per night average<select style={inputStyle} value={profile.sleepAverage} onChange={(e) => setProfile({ ...profile, sleepAverage: e.target.value })}>{(isTeen ? ["Select", "Less than 8 hours", "8 to 10 hours", "More than 10 hours"] : sleepOptions).map((x) => <option key={x}>{x}</option>)}</select></label>
-              {isAdult && <>
-              <label style={labelStyle}>Goal<select style={inputStyle} value={profile.goal} onChange={(e) => setProfile({ ...profile, goal: e.target.value })}><option>Weight loss</option><option>Maintain weight</option><option>Muscle gain</option><option>Medical nutrition support</option></select></label>
-              </>}
-              <label style={labelStyle}>Activity level<select style={inputStyle} value={profile.activity} onChange={(e) => setProfile({ ...profile, activity: e.target.value })}><option>Sedentary</option><option>Light</option><option>Moderate</option><option>Active</option></select></label>
-              <label style={labelStyle}>Allergies<select style={inputStyle} value={profile.allergies} onChange={(e) => setProfile({ ...profile, allergies: e.target.value })}>{allergyOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
-              <label style={labelStyle}>Exercise history<select style={inputStyle} value={profile.exerciseHistory} onChange={(e) => setProfile({ ...profile, exerciseHistory: e.target.value })}>{exerciseOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
-              {isAdult && <>
-              <label style={labelStyle}>Eating habits<select style={inputStyle} value={profile.eatingHabits} onChange={(e) => setProfile({ ...profile, eatingHabits: e.target.value })}>{eatingHabitOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
-              </>}
-              <label style={labelStyle}>Medical conditions<input style={inputStyle} value={profile.conditions} onChange={(e) => setProfile({ ...profile, conditions: e.target.value })} /></label>
-              <label style={labelStyle}>Current medication<input style={inputStyle} value={profile.medications} onChange={(e) => setProfile({ ...profile, medications: e.target.value })} /></label>
-              <label style={labelStyle}>Water intake<select style={inputStyle} value={profile.waterIntake} onChange={(e) => setProfile({ ...profile, waterIntake: e.target.value })}>{waterOptions.map((x) => <option key={x}>{x}</option>)}</select></label>
-
-              {isTeen && teenDemo && <div style={{ background: "#E9E2FB", borderRadius: 18, padding: 14, margin: "18px 0", color: "#493676" }}>
-                <h2 style={{ fontSize: 20 }}>3. Parent / guardian / caregiver</h2>
-                <p>Fictional details for the demo. In the live service, consent and caregiver involvement must be assessed and verified as appropriate.</p>
-                <label style={labelStyle}>Full name<input autoComplete="off" style={inputStyle} value={guardian.name} onChange={e=>setGuardian({...guardian,name:e.target.value})} /></label>
-                <label style={labelStyle}>Relationship<select style={inputStyle} value={guardian.relationship} onChange={e=>setGuardian({...guardian,relationship:e.target.value})}><option value="">Select relationship</option><option>Mother</option><option>Father</option><option>Legal guardian</option><option>Other caregiver</option></select></label>
-                <label style={labelStyle}>Mobile<input autoComplete="off" type="tel" style={inputStyle} value={guardian.mobile} onChange={e=>setGuardian({...guardian,mobile:e.target.value})}/></label>
-                <label style={labelStyle}>Email<input autoComplete="off" type="email" style={inputStyle} value={guardian.email} onChange={e=>setGuardian({...guardian,email:e.target.value})}/></label>
-                <label style={{display:"flex",gap:10,alignItems:"flex-start"}}><input type="checkbox" checked={demoConsent} onChange={e=>setDemoConsent(e.target.checked)}/>I understand this is a fictional test, not a valid clinical or data-processing consent record.</label>
-                <button type="button" style={{...buttonStyle,marginTop:12,background:"#66519A"}} onClick={previewTeenEnrollment}>Preview My CalGPT →</button>
-              </div>}
-              {isAdult && <>
-              <label style={{ display: "flex", gap: 10, marginBottom: 18 }}>
-                <input type="checkbox" checked={profile.consent} onChange={(e) => setProfile({ ...profile, consent: e.target.checked })} />
-                <span>
-                  I confirm that I am 18 or older and consent to storing my health profile, meal images and calorie records. I agree to the <a href="/terms-and-conditions" style={{ color: "#047857", fontWeight: 900 }}>Terms</a> and <a href="/privacy-policy" style={{ color: "#047857", fontWeight: 900 }}>Privacy Policy</a>.
-                </span>
-              </label>
-
-              <VisiblePasswordField
-                id="enrol-password"
-                title="Create password"
-                value={profile.password}
-                onChange={(value) => setProfile((p) => ({ ...p, password: value }))}
-                inputStyle={inputStyle}
-                labelStyle={labelStyle}
-              />
-              <VisiblePasswordField
-                id="enrol-confirm-password"
-                title="Confirm password"
-                value={profile.confirmPassword}
-                onChange={(value) => setProfile((p) => ({ ...p, confirmPassword: value }))}
-                inputStyle={inputStyle}
-                labelStyle={labelStyle}
-              />
-              {profile.confirmPassword && (
-                <p role="status" style={{ fontSize: 13, color: profile.password === profile.confirmPassword ? "#15803d" : "#b91c1c" }}>
-                  {profile.password === profile.confirmPassword ? "Passwords match" : "Passwords do not match"}
-                </p>
-              )}
-              <button style={buttonStyle} onClick={submitEnrollment}>Submit enrolment</button>
-              </>}
+            {isAdult && <div style={{ ...cardStyle, background: "#E4F3E9" }}>
+              <h2>Adult health (18+)</h2>
+              <p>Patient age: {age} years</p>
+              <button type="button" style={buttonStyle} onClick={() => window.location.assign("/account?mode=signup")}>Create my CalGPT account →</button>
+              <button type="button" style={{ ...darkButtonStyle, marginTop: 12 }} onClick={() => window.location.assign("/account")}>Already registered? Login</button>
             </div>}
           </section>
         )}
