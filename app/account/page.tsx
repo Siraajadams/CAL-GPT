@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useEffect,
   useState,
   type FormEvent,
   type CSSProperties,
@@ -11,51 +12,91 @@ import {
   type SupabaseClient,
 } from "@supabase/supabase-js";
 
+import GPConsultationForm from "./GPConsultationForm";
+
 type Access = {
-  state: "ready" | "submitted" | "not_approved";
-  account_status?: string;
+  state:
+    | "email_required"
+    | "register"
+    | "active"
+    | "guardian_required"
+    | "guardian_requested"
+    | "pilot_ready"
+    | "pilot_enrol"
+    | "pilot_unavailable"
+    | "support_required";
+
+  full_name?: string;
+  existing_profile?: boolean;
   dob?: string;
-  guardian_name?: string;
-  guardian_relationship?: string;
-  guardian_email?: string;
-  guardian_mobile?: string;
 };
-
-function calculateAge(dob: string) {
-  const [y, m, d] = dob.split("-").map(Number);
-  const now = new Date();
-
-  return (
-    now.getFullYear() -
-    y -
-    Number(
-      now.getMonth() + 1 < m ||
-        (now.getMonth() + 1 === m &&
-          now.getDate() < d)
-    )
-  );
-}
 
 const field: CSSProperties = {
   width: "100%",
   boxSizing: "border-box",
-  padding: 12,
-  margin: "6px 0 15px",
-  border: "1px solid #CBD5D1",
-  borderRadius: 12,
-  fontSize: 16,
+  padding: "12px 14px",
+  border: "1px solid #c9d8d0",
+  borderRadius: 10,
   background: "#fff",
-  color: "#153E37",
+  color: "#173e36",
+  fontSize: 16,
+  margin: "6px 0 15px",
+  fontFamily: "inherit",
 };
 
 const button: CSSProperties = {
   ...field,
-  background: "#147D64",
-  color: "#fff",
+  background: "#137c61",
   border: 0,
+  color: "#fff",
   fontWeight: 700,
   cursor: "pointer",
 };
+
+const secondary: CSSProperties = {
+  ...button,
+  background: "#e4eee8",
+  color: "#173e36",
+};
+
+const label: CSSProperties = {
+  display: "block",
+  fontWeight: 600,
+  fontSize: 14,
+};
+
+const panel: CSSProperties = {
+  background: "#fff",
+  padding: 22,
+  border: "1px solid #dfe8e1",
+  borderRadius: 18,
+};
+
+const privacyNotice =
+  "We use your email and account registration details to manage your CalGPT account. Registration does not authorise a medical consultation, prescription, payment or sharing with a clinician.";
+
+function age(dob: string) {
+  const [y, m, d] = dob.split("-").map(Number);
+
+  const parts = new Intl.DateTimeFormat("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const n = (key: string) =>
+    Number(parts.find((p) => p.type === key)?.value);
+
+  return (
+    n("year") -
+    y -
+    Number(
+      n("month") < m ||
+      (n("month") === m && n("day") < d)
+    )
+  );
+}
 
 export default function AccountPage() {
   const [client, setClient] =
@@ -64,119 +105,264 @@ export default function AccountPage() {
   const [access, setAccess] =
     useState<Access | null>(null);
 
+  const [mode, setMode] =
+    useState<"login" | "signup">("login");
+
+  const [kind, setKind] =
+    useState<"adult" | "guardian" | "teen">("adult");
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [dob, setDob] = useState("");
   const [name, setName] = useState("");
   const [gender, setGender] = useState("");
-  const [mobile, setMobile] = useState("");
   const [country, setCountry] = useState("South Africa");
   const [dial, setDial] = useState("+27");
-  const [address, setAddress] = useState("");
+  const [mobile, setMobile] = useState("");
   const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [authAck, setAuthAck] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState("");
+  const [showGP, setShowGP] = useState(false);
+  const [showTeen, setShowTeen] = useState(false);
 
-  async function login(e: FormEvent<HTMLFormElement>) {
+  function applyAccess(data: Access) {
+    setAccess(data);
+    setDob(data.dob || "");
+    setAck(false);
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const url =
+      process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+    const key =
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    if (!url || !key) {
+      setMessage("Supabase configuration is missing.");
+      setBusy(false);
+      return;
+    }
+
+    const sb = createClient(url, key, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    });
+
+    setClient(sb);
+
+    const params = new URLSearchParams(
+      window.location.search
+    );
+
+    if (params.get("mode") === "signup") {
+      setMode("signup");
+    }
+
+    if (params.get("kind") === "guardian") {
+      setKind("guardian");
+    }
+
+    (async () => {
+      try {
+        const { data } = await sb.auth.getSession();
+
+        if (!data.session || cancelled) return;
+
+        const status = await sb.rpc(
+          "calgpt_account_status_v2"
+        );
+
+        if (cancelled) return;
+
+        if (status.error) throw status.error;
+
+        applyAccess(status.data as Access);
+      } catch {
+        if (!cancelled) {
+          setMessage(
+            "Account service unavailable. Confirm SQL 24 is installed."
+          );
+        }
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      sb.auth.stopAutoRefresh();
+    };
+  }, []);
+
+  async function refresh() {
+    if (!client) return;
+
+    const result = await client.rpc(
+      "calgpt_account_status_v2"
+    );
+
+    if (result.error) throw result.error;
+
+    applyAccess(result.data as Access);
+  }
+
+  async function authenticate(
+    e: FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
+
+    if (
+      !client ||
+      busy ||
+      (mode === "signup" &&
+        (kind === "teen" || !authAck))
+    ) {
+      return;
+    }
 
     setBusy(true);
     setMessage("");
 
-    let sb: SupabaseClient | null = null;
-
     try {
-      sb = createClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-        {
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-            detectSessionInUrl: false,
-          },
+      if (mode === "signup") {
+        const { data, error } =
+          await client.auth.signUp({
+            email: email.trim(),
+            password,
+            options: {
+              emailRedirectTo:
+                window.location.origin +
+                "/account" +
+                (kind === "guardian"
+                  ? "?kind=guardian"
+                  : ""),
+            },
+          });
+
+        if (error) throw error;
+
+        if (!data.session) {
+          setMode("login");
+
+          setMessage(
+            "Open the email confirmation link, then sign in."
+          );
+
+          return;
         }
-      );
+      } else {
+        const { error } =
+          await client.auth.signInWithPassword({
+            email: email.trim(),
+            password,
+          });
 
-      const { error } = await sb.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-
-      if (error) throw error;
-
-      setPassword("");
-
-      const result = await sb.rpc(
-        "calgpt_enrolment_status"
-      );
-
-      if (result.error) throw result.error;
-
-      setClient(sb);
-      setAccess(result.data as Access);
-      setDob(result.data.dob || "");
-
-    } catch {
-      if (sb) {
-        await sb.auth.signOut({ scope: "local" });
+        if (error) throw error;
       }
 
+      try {
+        await refresh();
+      } catch {
+        setMessage(
+          "Signed in, but account service did not respond. Install SQL 24 and retry."
+        );
+      }
+    } catch {
       setMessage(
-        "Unable to sign in or verify pilot access."
+        mode === "login"
+          ? "Unable to sign in. Check your login details and email confirmation."
+          : "Unable to create account. Check your details and try again."
       );
-
     } finally {
+      setPassword("");
       setBusy(false);
     }
   }
 
-  async function save(e: FormEvent<HTMLFormElement>) {
+  async function register(
+    e: FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
 
-    if (!client || access?.state !== "ready") return;
+    if (!client || busy || !ack || !access) {
+      return;
+    }
+
+    const years = age(dob);
+
+    if (
+      !Number.isFinite(years) ||
+      years < 18 ||
+      years > 120
+    ) {
+      setMessage(
+        "Enter the adult account holder's date of birth."
+      );
+
+      return;
+    }
 
     setBusy(true);
     setMessage("");
 
     try {
-      const { error } = await client.rpc(
-        "calgpt_submit_enrolment",
-        {
-          p_name: name,
-          p_dob: dob,
-          p_gender: gender,
-          p_country: country,
-          p_dial_code: dial,
-          p_mobile: mobile,
-          p_address: address,
-          p_acknowledged: ack,
-        }
-      );
+      if (access.state === "pilot_enrol") {
+        const result = await client.rpc(
+          "calgpt_submit_enrolment",
+          {
+            p_name: name,
+            p_dob: dob,
+            p_gender: gender,
+            p_country: country,
+            p_dial_code: dial,
+            p_mobile: mobile,
+            p_address: "",
+            p_acknowledged: ack,
+          }
+        );
 
-      if (error) throw error;
+        if (result.error) throw result.error;
 
-      setAccess({
-        state: "submitted",
-        account_status: "pending",
-      });
+        await refresh();
+      } else if (
+        access.state === "register" &&
+        kind !== "teen"
+      ) {
+        const result = await client.rpc(
+          "calgpt_register_account_v2",
+          {
+            p_kind: kind,
+            p_dob: dob,
+            p_name: name,
+            p_gender: gender,
+            p_country: country,
+            p_dial_code: dial,
+            p_mobile: mobile,
+            p_acknowledged: ack,
+            p_privacy_version: "account-v1",
+          }
+        );
+
+        if (result.error) throw result.error;
+
+        applyAccess(result.data as Access);
+      }
 
       setName("");
-      setMobile("");
-      setAddress("");
-      setDob("");
-      setAck(false);
       setGender("");
-
-      setMessage(
-        "Test enrolment saved successfully to Supabase."
-      );
-
+      setMobile("");
+      setAck(false);
     } catch {
       setMessage(
-        "Unable to save. Confirm approval and required fields."
+        "Unable to complete registration. Confirm your details and email."
       );
-
     } finally {
       setBusy(false);
     }
@@ -186,352 +372,664 @@ export default function AccountPage() {
     setBusy(true);
 
     try {
-      await client?.auth.signOut({ scope: "local" });
-
+      await client?.auth.signOut({
+        scope: "local",
+      });
     } finally {
-      setClient(null);
       setAccess(null);
-      setPassword("");
+      setShowGP(false);
+      setShowTeen(false);
       setEmail("");
+      setPassword("");
+      setDob("");
       setName("");
       setGender("");
-      setDob("");
       setMobile("");
-      setAddress("");
       setAck(false);
+      setAuthAck(false);
+      setMode("login");
+      setKind("adult");
       setMessage("");
       setBusy(false);
     }
   }
 
-  const teen =
-    !!dob &&
-    calculateAge(dob) >= 12 &&
-    calculateAge(dob) < 18;
+  async function retry() {
+    if (busy) return;
+
+    setBusy(true);
+    setMessage("");
+
+    try {
+      await refresh();
+    } catch {
+      setMessage(
+        "Account service unavailable."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (
+    showGP &&
+    client &&
+    access?.state === "pilot_ready"
+  ) {
+    return (
+      <GPConsultationForm
+        authenticatedClient={client}
+        onBack={() => setShowGP(false)}
+      />
+    );
+  }
+
+  const pilotEnrol =
+    access?.state === "pilot_enrol";
+
+  const registering =
+    access?.state === "register" || pilotEnrol;
+
+  const needsFields =
+    pilotEnrol ||
+    (kind === "adult" &&
+      !access?.existing_profile);
 
   return (
     <main
       style={{
         minHeight: "100dvh",
-        background: "#F5F8F4",
-        color: "#153E37",
-        padding: 16,
+        background: "#f4f8f4",
+        padding: "26px 16px",
         boxSizing: "border-box",
+        color: "#173e36",
         fontFamily: "Arial, sans-serif",
       }}
     >
-      <section
+      <div
         style={{
           maxWidth: 540,
-          margin: "20px auto",
-          background: "#fff",
-          borderRadius: 24,
-          padding: 24,
+          margin: "0 auto",
         }}
       >
-        <h1 style={{ marginTop: 0 }}>
-          CalGPT Secure Enrolment
-        </h1>
-
-        <p
+        <div
           style={{
-            background: "#FCEBCB",
-            borderRadius: 12,
-            padding: 12,
+            fontSize: 25,
+            fontWeight: 800,
+            marginBottom: 16,
           }}
         >
-          Pilot only. Use approved fictional test
-          accounts and details.
-        </p>
+          CalGPT
+        </div>
 
-        {!access && (
-          <form onSubmit={login}>
-            <h2>Patient Login</h2>
+        <section style={panel}>
+          {showTeen ? (
+            <>
+              <h1>Teen wellbeing</h1>
 
-            <label>
-              Email address
-              <input
-                style={field}
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) =>
-                  setEmail(e.target.value)
-                }
-              />
-            </label>
-
-            <label>
-              Password
-              <input
-                style={field}
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) =>
-                  setPassword(e.target.value)
-                }
-              />
-            </label>
-
-            <button style={button} disabled={busy}>
-              {busy ? "Checking…" : "Login"}
-            </button>
-          </form>
-        )}
-
-        {access?.state === "not_approved" && (
-          <p>
-            This account has not been approved
-            for the enrolment pilot.
-          </p>
-        )}
-
-        {access?.state === "submitted" && (
-          <>
-            <h2>Enrolment received</h2>
-
-            <p>
-              Account status: {access.account_status}
-            </p>
-
-            <p>
-              Clinical services are not enabled
-              by this pilot.
-            </p>
-          </>
-        )}
-
-        {access?.state === "ready" && (
-          <form onSubmit={save}>
-            <h2>First-time enrolment</h2>
-
-            <label>
-              Date of birth
-              <input
-                style={field}
-                type="date"
-                value={dob}
-                readOnly
-                required
-              />
-            </label>
-
-            <div
-              style={{
-                background: teen
-                  ? "#EEE7F9"
-                  : "#DCEEE0",
-                padding: 15,
-                borderRadius: 14,
-                marginBottom: 18,
-                fontWeight: 700,
-              }}
-            >
-              {teen
-                ? "Teen Health (12–17 years)"
-                : "Adult Health (18+ years)"}
-
-              <p style={{ marginBottom: 0 }}>
-                Age: {calculateAge(dob)} years
+              <p>
+                Explore general wellbeing without
+                entering personal or medical details.
               </p>
-            </div>
 
-            <label>
-              Full name
-              <input
-                style={field}
-                required
-                maxLength={200}
-                value={name}
-                onChange={(e) =>
-                  setName(e.target.value)
-                }
-              />
-            </label>
+              <ul>
+                <li>Enjoyable everyday movement</li>
+                <li>Rest and sleep</li>
+                <li>Hydration</li>
+                <li>Body confidence and support</li>
+              </ul>
 
-            <label>
-              Gender
-              <select
-                style={field}
-                required
-                value={gender}
-                onChange={(e) =>
-                  setGender(e.target.value)
-                }
+              <p>
+                Ask your parent or legal guardian
+                to start the registration request.
+              </p>
+
+              {!access ? (
+                <button
+                  style={button}
+                  onClick={() => {
+                    setShowTeen(false);
+                    setKind("guardian");
+                    setMode("signup");
+                    setAuthAck(false);
+                  }}
+                >
+                  Parent or guardian registration
+                </button>
+              ) : (
+                <p>
+                  Sign out first to register
+                  using the guardian's own account.
+                </p>
+              )}
+
+              <button
+                style={secondary}
+                onClick={() => setShowTeen(false)}
               >
-                <option value="">
-                  Select gender
-                </option>
+                Back
+              </button>
+            </>
+          ) : !access ? (
+            <>
+              <h1>
+                {mode === "signup"
+                  ? "Create your account"
+                  : "Welcome back"}
+              </h1>
 
-                {[
-                  "Male",
-                  "Female",
-                  "Other",
-                  "Prefer not to say",
-                ].map((g) => (
-                  <option key={g}>{g}</option>
-                ))}
-              </select>
-            </label>
+              {mode === "signup" && (
+                <>
+                  <label style={label}>
+                    Registration type
 
-            <label>
-              Country
-              <input
-                style={field}
-                required
-                maxLength={100}
-                value={country}
-                onChange={(e) =>
-                  setCountry(e.target.value)
-                }
-              />
-            </label>
+                    <select
+                      style={field}
+                      value={kind}
+                      onChange={(e) => {
+                        setKind(
+                          e.target.value as typeof kind
+                        );
 
-            <label>
-              Dialling code
-              <input
-                style={field}
-                required
-                maxLength={6}
-                value={dial}
-                onChange={(e) =>
-                  setDial(e.target.value)
-                }
-              />
-            </label>
+                        setAuthAck(false);
+                      }}
+                    >
+                      <option value="adult">
+                        Adult (18+)
+                      </option>
 
-            <label>
-              Mobile number
-              <input
-                style={field}
-                type="tel"
-                required
-                maxLength={30}
-                value={mobile}
-                onChange={(e) =>
-                  setMobile(e.target.value)
-                }
-              />
-            </label>
+                      <option value="teen">
+                        Teen (13–17)
+                      </option>
 
-            <label>
-              Address (optional)
-              <input
-                style={field}
-                maxLength={500}
-                value={address}
-                onChange={(e) =>
-                  setAddress(e.target.value)
-                }
-              />
-            </label>
+                      <option value="guardian">
+                        Parent / legal guardian
+                      </option>
+                    </select>
+                  </label>
 
-            {teen && (
-              <div
-                style={{
-                  background: "#EEE7F9",
-                  padding: 16,
-                  borderRadius: 16,
-                  marginBottom: 16,
+                  {kind === "teen" && (
+                    <button
+                      style={button}
+                      onClick={() => setShowTeen(true)}
+                    >
+                      Continue to teen wellbeing
+                    </button>
+                  )}
+                </>
+              )}
+
+              {(mode === "login" ||
+                kind !== "teen") && (
+                <form onSubmit={authenticate}>
+                  <label style={label}>
+                    Email
+
+                    <input
+                      style={field}
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={email}
+                      onChange={(e) =>
+                        setEmail(e.target.value)
+                      }
+                    />
+                  </label>
+
+                  <label style={label}>
+                    Password
+
+                    <input
+                      style={field}
+                      type="password"
+                      required
+                      minLength={
+                        mode === "signup"
+                          ? 8
+                          : undefined
+                      }
+                      autoComplete={
+                        mode === "signup"
+                          ? "new-password"
+                          : "current-password"
+                      }
+                      value={password}
+                      onChange={(e) =>
+                        setPassword(e.target.value)
+                      }
+                    />
+                  </label>
+
+                  {mode === "signup" && (
+                    <>
+                      <p style={{ fontSize: 13 }}>
+                        {privacyNotice}
+                      </p>
+
+                      <label>
+                        <input
+                          type="checkbox"
+                          required
+                          checked={authAck}
+                          onChange={(e) =>
+                            setAuthAck(
+                              e.target.checked
+                            )
+                          }
+                        />
+
+                        I am at least 18 years old
+                        and agree to create my own
+                        account.
+                      </label>
+                    </>
+                  )}
+
+                  <button
+                    style={button}
+                    type="submit"
+                    disabled={
+                      busy ||
+                      !client ||
+                      (mode === "signup" &&
+                        !authAck)
+                    }
+                  >
+                    {busy
+                      ? "Please wait..."
+                      : mode === "signup"
+                        ? "Create account"
+                        : "Sign in"}
+                  </button>
+                </form>
+              )}
+
+              <button
+                style={secondary}
+                disabled={busy}
+                onClick={() => {
+                  setMode(
+                    mode === "login"
+                      ? "signup"
+                      : "login"
+                  );
+
+                  setPassword("");
+                  setMessage("");
+                  setAuthAck(false);
                 }}
               >
-                <h3>
-                  Parent / Guardian / Caregiver
-                </h3>
+                {mode === "login"
+                  ? "New to CalGPT? Register"
+                  : "Already registered? Sign in"}
+              </button>
 
-                <label>
-                  Full name
-                  <input
-                    style={field}
-                    readOnly
-                    value={access.guardian_name || ""}
-                  />
-                </label>
+              <button
+                style={secondary}
+                onClick={() => setShowTeen(true)}
+              >
+                Teen wellbeing
+              </button>
 
-                <label>
-                  Relationship
-                  <input
+              {message.includes("Signed in") && (
+                <button
+                  style={secondary}
+                  onClick={retry}
+                >
+                  Retry account status
+                </button>
+              )}
+            </>
+          ) : registering ? (
+            <>
+              <h1>
+                {pilotEnrol
+                  ? "Complete test enrolment"
+                  : "Complete registration"}
+              </h1>
+
+              {!pilotEnrol && (
+                <label style={label}>
+                  Account type
+
+                  <select
                     style={field}
-                    readOnly
                     value={
-                      access.guardian_relationship || ""
+                      kind === "teen"
+                        ? "guardian"
+                        : kind
+                    }
+                    onChange={(e) => {
+                      setKind(
+                        e.target.value as typeof kind
+                      );
+
+                      setAck(false);
+                    }}
+                  >
+                    <option value="adult">
+                      Adult account
+                    </option>
+
+                    <option value="guardian">
+                      Parent / guardian request
+                    </option>
+                  </select>
+                </label>
+              )}
+
+              <form onSubmit={register}>
+                <label style={label}>
+                  Date of birth
+
+                  <input
+                    style={field}
+                    type="date"
+                    required
+                    value={dob}
+                    readOnly={
+                      pilotEnrol ||
+                      Boolean(
+                        access.existing_profile &&
+                          access.dob
+                      )
+                    }
+                    onChange={(e) =>
+                      setDob(e.target.value)
                     }
                   />
                 </label>
 
-                <label>
-                  Email address
-                  <input
-                    style={field}
-                    readOnly
-                    value={access.guardian_email || ""}
-                  />
-                </label>
+                {needsFields && (
+                  <>
+                    <label style={label}>
+                      Full name
+
+                      <input
+                        style={field}
+                        required
+                        maxLength={200}
+                        value={name}
+                        onChange={(e) =>
+                          setName(e.target.value)
+                        }
+                      />
+                    </label>
+
+                    <label style={label}>
+                      Gender
+
+                      <select
+                        style={field}
+                        required
+                        value={gender}
+                        onChange={(e) =>
+                          setGender(e.target.value)
+                        }
+                      >
+                        <option value="">
+                          Select
+                        </option>
+
+                        {[
+                          "Male",
+                          "Female",
+                          "Other",
+                          "Prefer not to say",
+                        ].map((item) => (
+                          <option key={item}>
+                            {item}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label style={label}>
+                      Country
+
+                      <input
+                        style={field}
+                        required
+                        value={country}
+                        onChange={(e) =>
+                          setCountry(e.target.value)
+                        }
+                      />
+                    </label>
+
+                    <label style={label}>
+                      Dial code
+
+                      <input
+                        style={field}
+                        required
+                        maxLength={6}
+                        value={dial}
+                        onChange={(e) =>
+                          setDial(e.target.value)
+                        }
+                      />
+                    </label>
+
+                    <label style={label}>
+                      Mobile number
+
+                      <input
+                        style={field}
+                        type="tel"
+                        required
+                        maxLength={30}
+                        value={mobile}
+                        onChange={(e) =>
+                          setMobile(e.target.value)
+                        }
+                      />
+                    </label>
+                  </>
+                )}
+
+                {access.existing_profile &&
+                  kind === "adult" && (
+                    <p>
+                      Existing health and lifestyle
+                      records will be retained.
+                    </p>
+                  )}
+
+                <p style={{ fontSize: 13 }}>
+                  {pilotEnrol
+                    ? "Fictional pilot details only."
+                    : privacyNotice}
+                </p>
+
+                {kind === "guardian" &&
+                  !pilotEnrol && (
+                    <p>
+                      Enter your own adult details
+                      only. No child health
+                      information is collected.
+                    </p>
+                  )}
 
                 <label>
-                  Mobile number
                   <input
-                    style={field}
-                    readOnly
-                    value={access.guardian_mobile || ""}
+                    type="checkbox"
+                    checked={ack}
+                    required
+                    onChange={(e) =>
+                      setAck(e.target.checked)
+                    }
                   />
-                </label>
-              </div>
-            )}
 
-            <label
-              style={{
-                display: "flex",
-                gap: 10,
-                marginBottom: 16,
-                alignItems: "flex-start",
-              }}
+                  {pilotEnrol
+                    ? "I confirm this is fictional test enrolment."
+                    : "I confirm I am an adult and accept the registration notice."}
+                </label>
+
+                <button
+                  style={button}
+                  type="submit"
+                  disabled={busy || !ack}
+                >
+                  {busy
+                    ? "Saving..."
+                    : pilotEnrol
+                      ? "Save test enrolment"
+                      : kind === "guardian"
+                        ? "Start guardian request"
+                        : "Activate my account"}
+                </button>
+              </form>
+            </>
+          ) : access.state === "pilot_ready" ? (
+            <>
+              <h1>
+                Welcome,{" "}
+                {access.full_name || "Test patient"}
+              </h1>
+
+              <p
+                style={{
+                  color: "#137c61",
+                  fontWeight: 700,
+                }}
+              >
+                Test profile ready
+              </p>
+
+              <button
+                style={button}
+                onClick={() => setShowGP(true)}
+              >
+                Open GP consultation preview
+              </button>
+            </>
+          ) : access.state === "active" ? (
+            <>
+              <h1>
+                Welcome,{" "}
+                {access.full_name || "CalGPT member"}
+              </h1>
+
+              <p
+                style={{
+                  color: "#137c61",
+                  fontWeight: 700,
+                }}
+              >
+                Account active
+              </p>
+
+              <p>
+                Registration successful. No routine
+                administrator approval is required.
+              </p>
+
+              <h2>GP consultations</h2>
+
+              <p>
+                Clinical services and live payments
+                are not yet connected to this
+                registration workflow.
+              </p>
+            </>
+          ) : access.state ===
+            "guardian_requested" ? (
+            <>
+              <h1>Guardian request received</h1>
+
+              <p>
+                Guardian registration has been
+                initiated. Appropriate authorization
+                and consent are required before
+                collecting teen health information.
+              </p>
+
+              <button
+                style={secondary}
+                onClick={() => setShowTeen(true)}
+              >
+                Teen wellbeing
+              </button>
+            </>
+          ) : access.state ===
+            "guardian_required" ? (
+            <>
+              <h1>Teen registration</h1>
+
+              <p>
+                Ask your parent or legal guardian
+                to initiate registration with their
+                own adult account.
+              </p>
+
+              <button
+                style={secondary}
+                onClick={() => setShowTeen(true)}
+              >
+                Teen wellbeing
+              </button>
+            </>
+          ) : access.state === "email_required" ? (
+            <>
+              <h1>Confirm your email</h1>
+
+              <p>
+                Open your email confirmation link
+                and sign in again.
+              </p>
+            </>
+          ) : access.state ===
+            "pilot_unavailable" ? (
+            <>
+              <h1>Test profile unavailable</h1>
+
+              <p>
+                Your existing fictional pilot
+                eligibility is expired, incomplete
+                or restricted.
+              </p>
+
+              <button
+                style={secondary}
+                onClick={retry}
+              >
+                Refresh test status
+              </button>
+            </>
+          ) : (
+            <>
+              <h1>Account support required</h1>
+
+              <p>
+                Existing restricted or conflicting
+                account details have been retained.
+              </p>
+            </>
+          )}
+
+          {message && (
+            <p
+              role="status"
+              aria-live="polite"
             >
-              <input
-                type="checkbox"
-                required
-                checked={ack}
-                onChange={(e) =>
-                  setAck(e.target.checked)
-                }
-              />
+              {message}
+            </p>
+          )}
 
-              I confirm these are fictional
-              test details, not legal consent.
-            </label>
-
-            <button style={button} disabled={busy}>
-              {busy ? "Saving…" : "Save Enrolment"}
+          {access && (
+            <button
+              style={secondary}
+              type="button"
+              disabled={busy}
+              onClick={logout}
+            >
+              Sign out
             </button>
-          </form>
-        )}
-
-        {message && (
-          <p role="status" aria-live="polite">
-            {message}
-          </p>
-        )}
-
-        {access && (
-          <button
-            style={{
-              ...button,
-              background: "#334155",
-            }}
-            disabled={busy}
-            onClick={logout}
-          >
-            Logout
-          </button>
-        )}
-
-        {!access && (
-          <a href="/">Back to CalGPT</a>
-        )}
-      </section>
+          )}
+        </section>
+      </div>
     </main>
   );
 }
