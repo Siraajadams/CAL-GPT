@@ -1069,7 +1069,7 @@ export default function AccountPage() {
 
 type TeenProfile = { id: string; full_name: string; dob: string; gender: string; relationship: string };
 
-function TeenRegistration({ client }: { client: SupabaseClient }) {
+function ClinicalTeenRegistration({ client }: { client: SupabaseClient }) {
   const [profiles, setProfiles] = useState<TeenProfile[] | null>(null);
   const [name, setName] = useState("");
   const [dob, setDob] = useState("");
@@ -1118,7 +1118,7 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
 
   return (
     <section>
-      <h2>My teen profiles</h2>
+      <h2>Clinical teen profiles</h2>
       {loadError ? <p>Unable to retrieve profiles. Sign in again to retry.</p> : profiles === null ? <p>Loading profiles...</p> : profiles.length === 0 ? <p>No activated teen profiles yet.</p> : profiles.map(p => (
         <div key={p.id} style={{ ...panel, marginBottom: 12 }}>
           <strong>{p.full_name}</strong>
@@ -1129,7 +1129,7 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
         </div>
       ))}
       {profiles !== null && !loadError && <>
-      <h2>Register a teen (12–17)</h2>
+      <h2>Separate clinical registration (12–17)</h2>
       <p>Use fictional details during testing. Do not enter real adolescent details until the privacy and authorisation workflow is approved.</p>
       <form onSubmit={submit}>
         <label style={label}>Teen full name
@@ -1159,4 +1159,124 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
       </>}
     </section>
   );
+}
+
+
+type WellbeingProfile = { id: string; display_name: string; age_band: string };
+
+function TeenRegistration({ client }: { client: SupabaseClient }) {
+  const [profiles, setProfiles] = useState<WellbeingProfile[] | null>(null);
+  const [selected, setSelected] = useState<WellbeingProfile | null>(null);
+  const [nickname, setNickname] = useState("");
+  const [ageBand, setAgeBand] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const [clinical, setClinical] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadError(false);
+    void (async () => {
+      try {
+        const { data, error } = await client.rpc("calgpt_list_wellbeing_profiles_v1");
+        if (error || !Array.isArray(data?.profiles)) throw new Error("Unable to load");
+        if (!cancelled) setProfiles(data.profiles);
+      } catch {
+        if (!cancelled) { setLoadError(true); setProfiles(null); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [client, reload]);
+
+  async function registerWellbeing(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !consent || nickname.trim().length < 2 || !["12-14", "15-17"].includes(ageBand)) return;
+    setBusy(true); setMessage("");
+    try {
+      const { data, error } = await client.rpc("calgpt_create_wellbeing_profile_v1", {
+        p_display_name: nickname.trim(), p_age_band: ageBand,
+        p_consent: consent, p_consent_version: "wellbeing-v1",
+      });
+      if (error || data?.state !== "wellbeing_active" || !data?.profile?.id) throw new Error("Unable to register");
+      const profile = data.profile as WellbeingProfile;
+      setProfiles(previous => [...(previous || []).filter(p => p.id !== profile.id), profile]);
+      setSelected(profile);
+      setNickname(""); setAgeBand(""); setConsent(false);
+      setMessage("Wellbeing profile registered successfully.");
+    } catch {
+      setMessage("Registration could not be completed. Check your details, choose a unique nickname and retry.");
+    } finally { setBusy(false); }
+  }
+
+  async function removeProfile(p: WellbeingProfile) {
+    if (busy || !window.confirm("Remove this wellbeing profile and withdraw consent for its storage?")) return;
+    setBusy(true); setMessage("");
+    try {
+      const { data, error } = await client.rpc("calgpt_remove_wellbeing_profile_v1", { p_id: p.id });
+      if (error || data !== true) throw new Error("Unable to remove");
+      setProfiles(previous => (previous || []).filter(x => x.id !== p.id));
+      setSelected(previous => previous?.id === p.id ? null : previous);
+      setMessage("Wellbeing profile removed.");
+    } catch { setMessage("Unable to remove profile. Please retry or contact account support."); }
+    finally { setBusy(false); }
+  }
+
+  if (clinical) return <section>
+    <button type="button" style={secondary} onClick={() => setClinical(false)}>Back to wellbeing profiles</button>
+    <ClinicalTeenRegistration client={client} />
+  </section>;
+
+  if (selected) return <section>
+    <p role="status">{message || "Wellbeing profile active"}</p>
+    <h2>Welcome, {selected.display_name}</h2>
+    <p>Age group: {selected.age_band}</p>
+    <p>Explore healthy habits at your own pace.</p>
+    {[
+      ["🥗", "Food and nutrition", "Enjoy a variety of foods and regular meals that support growth."],
+      ["🌿", "Movement", "Find enjoyable activities and move at your own pace."],
+      ["🌙", "Sleep", "Build a comfortable bedtime routine and allow enough time for rest."],
+      ["💚", "Wellbeing", "Talk to a trusted adult or healthcare professional when you need support."],
+    ].map(([icon, title, body]) => <div key={title} style={{ ...panel, marginBottom: 12 }}>
+      <h3>{icon} {title}</h3><p>{body}</p>
+    </div>)}
+    <p>This is a general wellbeing profile. It does not grant medical-record access, clinical treatment or prescribing permissions.</p>
+    <button type="button" style={secondary} onClick={() => { setSelected(null); setMessage(""); }}>Back to family profiles</button>
+  </section>;
+
+  return <section>
+    <h2>My teen wellbeing profiles</h2>
+    {loadError ? <>
+      <p>Unable to load wellbeing profiles. Confirm the wellbeing registration SQL has been installed.</p>
+      <button type="button" style={secondary} onClick={() => setReload(n => n + 1)}>Retry</button>
+    </> : profiles === null ? <p>Loading profiles…</p> : <>
+      {profiles.length === 0 && <p>No wellbeing profiles yet.</p>}
+      {profiles.map(p => <div key={p.id} style={{ ...panel, marginBottom: 12 }}>
+        <strong>{p.display_name}</strong><p>Age group: {p.age_band}</p>
+        <p>Wellbeing profile active</p>
+        <button type="button" style={button} disabled={busy} onClick={() => { setSelected(p); setMessage(""); }}>Open wellbeing profile</button>
+        <button type="button" style={secondary} disabled={busy} onClick={() => void removeProfile(p)}>Remove profile / withdraw consent</button>
+      </div>)}
+      <h2>Register teen wellbeing profile</h2>
+      <p>Registration opens general wellbeing resources immediately. Use a nickname, not the teen's full name. Do not enter medical information.</p>
+      <form onSubmit={registerWellbeing}>
+        <label style={label}>Nickname<input style={field} required minLength={2} maxLength={40} value={nickname} onChange={e => setNickname(e.target.value)} /></label>
+        <label style={label}>Age group<select style={field} required value={ageBand} onChange={e => setAgeBand(e.target.value)}>
+          <option value="">Select age group</option><option value="12-14">12–14 years</option><option value="15-17">15–17 years</option>
+        </select></label>
+        <p>CalGPT stores the nickname, age group and consent record under your caregiver account to make this profile available again. You can withdraw consent and remove this wellbeing profile. This does not authorise clinical services or medical-record access.</p>
+        <label style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
+          <input type="checkbox" required checked={consent} onChange={e => setConsent(e.target.checked)} />
+          I am legally competent to consent to processing this teen's information and consent to its storage for general wellbeing registration.
+        </label>
+        <button type="submit" style={button} disabled={busy || !consent || nickname.trim().length < 2 || !ageBand}>{busy ? "Registering…" : "Register and open profile"}</button>
+      </form>
+    </>}
+    {message && <p role="status" aria-live="polite">{message}</p>}
+    <hr />
+    <p>Existing clinical registration requests remain separate and are not automatically approved.</p>
+    <button type="button" style={secondary} disabled={busy} onClick={() => setClinical(true)}>Clinical registration / existing requests</button>
+  </section>;
 }
