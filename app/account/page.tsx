@@ -539,7 +539,7 @@ export default function AccountPage() {
                       </option>
 
                       <option value="teen">
-                        Teen (13–17)
+                        Teen (12–17)
                       </option>
 
                       <option value="guardian">
@@ -934,24 +934,10 @@ export default function AccountPage() {
                 registration workflow.
               </p>
             </>
-          ) : access.state ===
-            "guardian_requested" ? (
+          ) : access.state === "guardian_requested" ? (
             <>
-              <h1>Guardian request received</h1>
-
-              <p>
-                Guardian registration has been
-                initiated. Appropriate authorization
-                and consent are required before
-                collecting teen health information.
-              </p>
-
-              <button
-                style={secondary}
-                onClick={() => setShowTeen(true)}
-              >
-                Teen wellbeing
-              </button>
+              <h1>Family health account</h1>
+              {client && <TeenRegistration client={client} />}
             </>
           ) : access.state ===
             "guardian_required" ? (
@@ -1031,5 +1017,97 @@ export default function AccountPage() {
         </section>
       </div>
     </main>
+  );
+}
+
+type TeenProfile = { id: string; full_name: string; dob: string; gender: string; relationship: string };
+
+function TeenRegistration({ client }: { client: SupabaseClient }) {
+  const [profiles, setProfiles] = useState<TeenProfile[] | null>(null);
+  const [name, setName] = useState("");
+  const [dob, setDob] = useState("");
+  const [gender, setGender] = useState("");
+  const [relationship, setRelationship] = useState("");
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const years = dob ? age(dob) : NaN;
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data, error } = await client.rpc("calgpt_get_teen_profiles_v1");
+        if (error || !Array.isArray(data?.profiles)) throw new Error("Profile retrieval failed");
+        if (!cancelled) setProfiles(data.profiles);
+      } catch {
+        if (!cancelled) setLoadError(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [client]);
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !ack || !Number.isFinite(years) || years < 12 || years > 17) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const { data, error } = await client.rpc("calgpt_submit_teen_registration_v1", {
+        p_full_name: name.trim(), p_dob: dob, p_gender: gender,
+        p_relationship: relationship, p_acknowledged: ack,
+      });
+      if (error) throw error;
+      if (data?.state === "pending" || data?.state === "approved") {
+        setMessage(data.state === "pending" ? "Registration request saved. Authorisation pending." : "An approved request already exists. Sign in again to refresh profiles.");
+        setName(""); setDob(""); setGender(""); setRelationship(""); setAck(false);
+      } else {
+        setMessage("An existing request requires account support.");
+      }
+    } catch {
+      setMessage("Unable to save registration. Check your details and try again.");
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section>
+      <h2>My teen profiles</h2>
+      {loadError ? <p>Unable to retrieve profiles. Sign in again to retry.</p> : profiles === null ? <p>Loading profiles...</p> : profiles.length === 0 ? <p>No activated teen profiles yet.</p> : profiles.map(p => (
+        <div key={p.id} style={{ ...panel, marginBottom: 12 }}>
+          <strong>{p.full_name}</strong>
+          <p>Age: {age(p.dob)} years</p>
+          <p>Gender: {p.gender}</p>
+          <p>Relationship: {p.relationship}</p>
+          <p>Profile activated</p>
+        </div>
+      ))}
+      <h2>Register a teen (12–17)</h2>
+      <p>Use fictional details during testing. Do not enter real adolescent details until the privacy and authorisation workflow is approved.</p>
+      <form onSubmit={submit}>
+        <label style={label}>Teen full name
+          <input style={field} required minLength={2} maxLength={200} value={name} onChange={e => setName(e.target.value)} />
+        </label>
+        <label style={label}>Date of birth
+          <input style={field} required type="date" value={dob} onChange={e => setDob(e.target.value)} />
+        </label>
+        {dob && Number.isFinite(years) && <p>Calculated age: {years} years</p>}
+        <label style={label}>Gender
+          <select style={field} required value={gender} onChange={e => setGender(e.target.value)}>
+            <option value="">Select gender</option>
+            {["Male", "Female", "Other", "Prefer not to say"].map(g => <option key={g}>{g}</option>)}
+          </select>
+        </label>
+        <label style={label}>Relationship to teen
+          <select style={field} required value={relationship} onChange={e => setRelationship(e.target.value)}>
+            <option value="">Select relationship</option>
+            {["Mother", "Father", "Legal guardian"].map(r => <option key={r}>{r}</option>)}
+          </select>
+        </label>
+        <p>Details are stored to process the registration request. Submission does not authorise access to medical records, consultations or prescriptions.</p>
+        <label><input type="checkbox" required checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm appropriate authority to submit these details and acknowledge the registration notice.</label>
+        <button style={button} type="submit" disabled={busy || !ack || !Number.isFinite(years) || years < 12 || years > 17}>{busy ? "Saving..." : "Submit teen registration"}</button>
+      </form>
+      {message && <p role="status" aria-live="polite">{message}</p>}
+    </section>
   );
 }
