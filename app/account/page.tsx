@@ -984,7 +984,6 @@ export default function AccountPage() {
             </>
           ) : access.state === "guardian_requested" ? (
             <>
-              <h1>Patient registration</h1>
               {client && <TeenRegistration client={client} />}
             </>
           ) : access.state ===
@@ -1114,6 +1113,104 @@ function AdultPatientRecord({ client }: { client: SupabaseClient }) {
   return <>{records.map(p => <PatientEHR key={p.id} patient={p}/>)}</>;
 }
 
+// Patient dashboard uses the demographic record returned by the authenticated RPC.
+// Registration is not clinical consent. No clinical data, booking, or payment
+// is submitted from this dashboard until the clinical service is connected.
+function PatientDashboard({
+  patient,
+  onBack,
+  onWithdraw,
+  busy,
+}: {
+  patient: PatientRecord;
+  onBack: () => void;
+  onWithdraw: () => void;
+  busy: boolean;
+}) {
+  const [screen, setScreen] = useState<
+    "dashboard" | "ehr" | "consultation" | "wellbeing"
+  >("dashboard");
+  const [topic, setTopic] = useState({ title: "", body: "" });
+
+  const topics = [
+    { icon: "🥗", title: "Food and nutrition", body: "Explore a variety of foods and regular meals that support growth.", color: "#FBE6D3" },
+    { icon: "🌿", title: "Healthy movement", body: "Find enjoyable activities and move at your own pace.", color: "#DCEEE0" },
+    { icon: "🌙", title: "Better sleep", body: "Build a comfortable bedtime routine and allow enough time for rest.", color: "#E9E2FB" },
+    { icon: "💚", title: "My wellbeing", body: "Talk with a trusted adult or healthcare professional when you need support.", color: "#E0EDFB" },
+  ];
+
+  function backToDashboard() {
+    setScreen("dashboard");
+  }
+
+  if (screen === "ehr") {
+    return (
+      <section>
+        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
+        <PatientEHR patient={patient} />
+      </section>
+    );
+  }
+
+  if (screen === "consultation") {
+    return (
+      <section>
+        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
+        <h1>Doctor Consultation</h1>
+        <div style={{ ...panel, overflowWrap: "anywhere" }}>
+          <h2>Virtual GP consultation</h2>
+          <h2>R250</h2>
+          <p><strong>Patient:</strong> {patient.full_name}</p>
+          <p><strong>Age:</strong> {patient.age}</p>
+          <p><strong>Gender:</strong> {patient.gender}</p>
+          <p><strong>Consultation type:</strong> Online</p>
+          <p role="status">Online booking is not yet connected. Consultation consent will be handled during the clinical booking process. No booking or payment has been made.</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (screen === "wellbeing") {
+    return (
+      <section>
+        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
+        <div style={panel}>
+          <h2>{topic.title}</h2>
+          <p>{topic.body}</p>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section>
+      <small>FEEL GOOD. LIVE WELL.</small>
+      <h1>Welcome, {patient.full_name.trim().split(/\s+/)[0]}</h1>
+      <p>Your health and wellbeing dashboard</p>
+      <div style={{ background: "#175C47", color: "#ffffff", padding: 22, borderRadius: 20, marginBottom: 20 }}>
+        <div aria-hidden="true" style={{ fontSize: 36 }}>🩺</div>
+        <h2>Doctor Consultation</h2>
+        <p>Connect with a qualified healthcare professional.</p>
+        <h2>R250</h2>
+        <button type="button" style={{ ...secondary, background: "#ffffff", marginBottom: 0 }} disabled={busy} onClick={() => setScreen("consultation")}>
+          Book a Doctor Consultation
+        </button>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, marginBottom: 20 }}>
+        {topics.map((item) => (
+          <button key={item.title} type="button" disabled={busy} onClick={() => { setTopic(item); setScreen("wellbeing"); }} style={{ background: item.color, border: 0, borderRadius: 16, padding: 14, minHeight: 115, textAlign: "left", color: "#173e36", cursor: "pointer", fontSize: 15, overflowWrap: "anywhere", fontFamily: "inherit" }}>
+            <div aria-hidden="true" style={{ fontSize: 30 }}>{item.icon}</div>
+            <strong>{item.title}</strong>
+          </button>
+        ))}
+      </div>
+      <button type="button" style={secondary} disabled={busy} onClick={() => setScreen("ehr")}>My Patient Profile / EHR</button>
+      <button type="button" style={secondary} disabled={busy} onClick={onBack}>Switch patient</button>
+      <button type="button" style={secondary} disabled={busy} onClick={onWithdraw}>{busy ? "Please wait…" : "Withdraw caregiver access"}</button>
+    </section>
+  );
+}
+
 function TeenRegistration({ client }: { client: SupabaseClient }) {
   const [records, setRecords] = useState<PatientRecord[] | null>(null);
   const [selected, setSelected] = useState<PatientRecord | null>(null);
@@ -1176,18 +1273,24 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
     } catch {setMessage("Unable to withdraw access. Contact support.");}
     finally {setBusy(false);}
   }
-  if (selected) return <section>
-    {message && <p role="status">{message}</p>}
-    <PatientEHR patient={selected}/>
-    <button type="button" style={secondary} disabled={busy} onClick={()=>{setSelected(null);setMessage("");}}>Back to patients</button>
-    <button type="button" style={secondary} disabled={busy} onClick={()=>void revoke(selected)}>Withdraw caregiver access</button>
-  </section>;
+  if (selected) return (
+    <section>
+      {message && <p role="status" aria-live="polite">{message}</p>}
+      <PatientDashboard
+        key={selected.id}
+        patient={selected}
+        busy={busy}
+        onBack={() => { setSelected(null); setMessage(""); }}
+        onWithdraw={() => { void revoke(selected); }}
+      />
+    </section>
+  );
   if(failed) return <section><p>Unable to load patient records. Confirm patient registration SQL is installed.</p><button type="button" style={secondary} onClick={()=>setReload(n=>n+1)}>Retry</button></section>;
   if(records===null) return <p>Loading patients…</p>;
   return <section>
     <h2>My patients</h2>
     {records.length===0 && <p>No patients registered yet.</p>}
-    {records.map(p=><div key={p.id} style={{...panel,marginBottom:12}}><strong>{p.full_name}</strong><p>{p.age} years</p><button type="button" style={button} onClick={()=>{setSelected(p);setMessage("");}}>Open patient EHR</button></div>)}
+    {records.map(p=><div key={p.id} style={{...panel,marginBottom:12}}><strong>{p.full_name}</strong><p>{p.age} years</p><button type="button" style={button} onClick={()=>{setSelected(p);setMessage("");}}>Open CalGPT dashboard</button></div>)}
     <h2>Register a teen patient (12–17)</h2>
     <form onSubmit={register}>
       <label style={label}>First name<input style={field} required maxLength={100} value={first} onChange={e=>setFirst(e.target.value)}/></label>
@@ -1202,7 +1305,7 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
       <div style={{display:"grid",gridTemplateColumns:"90px 1fr",gap:10}}><label style={label}>Dial code<input style={field} required maxLength={6} value={dial} onChange={e=>setDial(e.target.value)}/></label><label style={label}>Caregiver mobile<input style={field} type="tel" required minLength={5} maxLength={30} value={mobile} onChange={e=>setMobile(e.target.value)}/></label></div>
       <p>These details create a patient demographic record linked to your caregiver account. They do not authorise treatment or access to confidential clinical records. You can withdraw caregiver access; contact CalGPT for data access or correction requests.</p>
       <label style={{display:"flex",gap:9,alignItems:"flex-start"}}><input type="checkbox" required checked={consent} onChange={e=>setConsent(e.target.checked)}/>I confirm that I have lawful authority to consent to the processing of this teen's information for patient registration, and I consent to this registration.</label>
-      <button type="submit" style={button} disabled={busy||!consent||!Number.isFinite(years)||years<12||years>17}>{busy?"Registering…":"Register patient and open EHR"}</button>
+      <button type="submit" style={button} disabled={busy||!consent||!Number.isFinite(years)||years<12||years>17}>{busy?"Registering…":"Register patient and open dashboard"}</button>
     </form>
     {message && <p role="status" aria-live="polite">{message}</p>}
   </section>;
