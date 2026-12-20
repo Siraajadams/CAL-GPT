@@ -924,7 +924,7 @@ export default function AccountPage() {
                     : pilotEnrol
                       ? "Save test enrolment"
                       : kind === "guardian"
-                        ? "Start guardian request"
+                        ? "Continue to patient registration"
                         : "Activate my account"}
                 </button>
               </form>
@@ -973,6 +973,7 @@ export default function AccountPage() {
                 administrator approval is required.
               </p>
 
+              <>{client && <AdultPatientRecord client={client} />}</>
               <h2>GP consultations</h2>
 
               <p>
@@ -983,7 +984,7 @@ export default function AccountPage() {
             </>
           ) : access.state === "guardian_requested" ? (
             <>
-              <h1>Family health account</h1>
+              <h1>Patient registration</h1>
               {client && <TeenRegistration client={client} />}
             </>
           ) : access.state ===
@@ -1067,216 +1068,142 @@ export default function AccountPage() {
   );
 }
 
-type TeenProfile = { id: string; full_name: string; dob: string; gender: string; relationship: string };
 
-function ClinicalTeenRegistration({ client }: { client: SupabaseClient }) {
-  const [profiles, setProfiles] = useState<TeenProfile[] | null>(null);
-  const [name, setName] = useState("");
-  const [dob, setDob] = useState("");
-  const [gender, setGender] = useState("");
-  const [relationship, setRelationship] = useState("");
-  const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [loadError, setLoadError] = useState(false);
+type PatientRecord = {
+  id: string; full_name: string; dob: string; age: number; gender: string;
+  country: string; dial_code: string; mobile: string; address: string | null;
+  guardian_name: string | null; relationship: string | null; guardian_email: string | null;
+};
+
+// The same patient demographic EHR view is used for adult and dependent records.
+function PatientEHR({ patient }: { patient: PatientRecord }) {
+  const items: [string, string | number | null][] = [
+    ["Patient name", patient.full_name], ["Date of birth", patient.dob],
+    ["Age", patient.age], ["Gender", patient.gender],
+    [patient.guardian_name ? "Caregiver mobile" : "Mobile", `${patient.dial_code || ""} ${patient.mobile || ""}`.trim()],
+    ["Address", patient.address], ["Country", patient.country],
+    ...(patient.guardian_name ? [["Caregiver", patient.guardian_name], ["Relationship", patient.relationship], ["Caregiver email", patient.guardian_email]] as [string, string | null][] : []),
+    ["Patient record ID", patient.id],
+  ];
+  return <section>
+    <h2>Patient EHR</h2>
+    <p style={{ color: "#137c61", fontWeight: 700 }}>Patient profile registered</p>
+    <div style={{ ...panel, padding: 15, overflowWrap: "anywhere" }}>
+      {items.map(([k,v]) => <p key={k} style={{ margin: "9px 0" }}><strong>{k}: </strong>{v ?? "Not recorded"}</p>)}
+    </div>
+    <p>Patient demographics are saved. Clinical history, consultation and treatment permissions are not enabled by registration.</p>
+  </section>;
+}
+
+function AdultPatientRecord({ client }: { client: SupabaseClient }) {
+  const [records, setRecords] = useState<PatientRecord[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const {data,error} = await client.rpc("calgpt_patient_demographics_v1");
+        if (error || !Array.isArray(data?.profiles)) throw new Error("Load failed");
+        if (!cancelled) setRecords(data.profiles);
+      } catch { if (!cancelled) setError(true); }
+    })();
+    return () => { cancelled = true; };
+  },[client]);
+  if (error) return <p>Unable to load patient demographics. Sign in again or contact support.</p>;
+  if (records === null) return <p>Loading patient record…</p>;
+  return <>{records.map(p => <PatientEHR key={p.id} patient={p}/>)}</>;
+}
+
+function TeenRegistration({ client }: { client: SupabaseClient }) {
+  const [records, setRecords] = useState<PatientRecord[] | null>(null);
+  const [selected, setSelected] = useState<PatientRecord | null>(null);
+  const [first, setFirst] = useState("");
+  const [surname, setSurname] = useState("");
+  const [dob,setDob] = useState("");
+  const [gender,setGender] = useState("");
+  const [country,setCountry] = useState("South Africa");
+  const [dial,setDial] = useState("+27");
+  const [mobile,setMobile] = useState("");
+  const [address,setAddress] = useState("");
+  const [guardian,setGuardian] = useState("");
+  const [relationship,setRelationship] = useState("");
+  const [consent,setConsent] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [message,setMessage] = useState("");
+  const [failed,setFailed] = useState(false);
+  const [reload,setReload] = useState(0);
   const years = dob ? age(dob) : NaN;
   useEffect(() => {
     let cancelled = false;
+    setFailed(false);
     void (async () => {
       try {
-        const { data, error } = await client.rpc("calgpt_get_teen_profiles_v1");
-        if (error || !Array.isArray(data?.profiles)) throw new Error("Profile retrieval failed");
-        if (!cancelled) setProfiles(data.profiles);
-      } catch {
-        if (!cancelled) setLoadError(true);
-      }
+        const { data,error } = await client.rpc("calgpt_patient_demographics_v1");
+        if (error || !Array.isArray(data?.profiles)) throw new Error("Load failed");
+        if (!cancelled) setRecords(data.profiles);
+      } catch { if (!cancelled) {setFailed(true);setRecords(null);} }
     })();
-    return () => { cancelled = true; };
-  }, [client]);
+    return () => {cancelled=true;};
+  },[client,reload]);
 
-  async function submit(e: FormEvent<HTMLFormElement>) {
+  async function register(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy || !ack || !Number.isFinite(years) || years < 12 || years > 17) return;
-    setBusy(true);
-    setMessage("");
+    if (busy || !consent || !Number.isFinite(years) || years<12 || years>17) return;
+    setBusy(true);setMessage("");
     try {
-      const { data, error } = await client.rpc("calgpt_submit_teen_registration_v1", {
-        p_full_name: name.trim(), p_dob: dob, p_gender: gender,
-        p_relationship: relationship, p_acknowledged: ack,
+      const {data,error} = await client.rpc("calgpt_register_dependent_v1",{
+        p_name: `${first.trim()} ${surname.trim()}`.trim(),p_dob:dob,p_gender:gender,
+        p_country:country,p_dial_code:dial,p_mobile:mobile,p_address:address,
+        p_guardian_name:guardian,p_relationship:relationship,p_consent:consent,
+        p_consent_version:"dependent-registration-v1"
       });
-      if (error) throw error;
-      if (data?.state === "pending" || data?.state === "approved") {
-        setMessage(data.state === "pending" ? "Registration request saved. Authorisation pending." : "An approved request already exists. Sign in again to refresh profiles.");
-        setName(""); setDob(""); setGender(""); setRelationship(""); setAck(false);
-      } else {
-        setMessage("An existing request requires account support.");
-      }
-    } catch {
-      setMessage("Unable to save registration. Check your details and try again.");
-    } finally { setBusy(false); }
+      if (error || data?.state!=="registered" || !Array.isArray(data.profiles) || data.profiles.length!==1) throw new Error("Register failed");
+      const p=data.profiles[0] as PatientRecord;
+      setRecords(prev=>[...(prev||[]).filter(r=>r.id!==p.id),p]);setSelected(p);
+      setFirst("");setSurname("");setDob("");setGender("");setConsent(false);
+      setMessage("Patient registered successfully.");
+    } catch {setMessage("Unable to complete patient registration. Check the required details and contact support if the error continues.");}
+    finally {setBusy(false);}
   }
-
-  return (
-    <section>
-      <h2>Clinical teen profiles</h2>
-      {loadError ? <p>Unable to retrieve profiles. Sign in again to retry.</p> : profiles === null ? <p>Loading profiles...</p> : profiles.length === 0 ? <p>No activated teen profiles yet.</p> : profiles.map(p => (
-        <div key={p.id} style={{ ...panel, marginBottom: 12 }}>
-          <strong>{p.full_name}</strong>
-          <p>Age: {age(p.dob)} years</p>
-          <p>Gender: {p.gender}</p>
-          <p>Relationship: {p.relationship}</p>
-          <p>Profile activated</p>
-        </div>
-      ))}
-      {profiles !== null && !loadError && <>
-      <h2>Separate clinical registration (12–17)</h2>
-      <p>Use fictional details during testing. Do not enter real adolescent details until the privacy and authorisation workflow is approved.</p>
-      <form onSubmit={submit}>
-        <label style={label}>Teen full name
-          <input style={field} required minLength={2} maxLength={200} value={name} onChange={e => setName(e.target.value)} />
-        </label>
-        <label style={label}>Date of birth
-          <input style={field} required type="date" value={dob} onChange={e => setDob(e.target.value)} />
-        </label>
-        {dob && Number.isFinite(years) && <p>Calculated age: {years} years</p>}
-        <label style={label}>Gender
-          <select style={field} required value={gender} onChange={e => setGender(e.target.value)}>
-            <option value="">Select gender</option>
-            {["Male", "Female", "Other", "Prefer not to say"].map(g => <option key={g}>{g}</option>)}
-          </select>
-        </label>
-        <label style={label}>Relationship to teen
-          <select style={field} required value={relationship} onChange={e => setRelationship(e.target.value)}>
-            <option value="">Select relationship</option>
-            {["Mother", "Father", "Legal guardian"].map(r => <option key={r}>{r}</option>)}
-          </select>
-        </label>
-        <p>Details are stored to process the registration request. Submission does not authorise access to medical records, consultations or prescriptions.</p>
-        <label><input type="checkbox" required checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm appropriate authority to submit these details and acknowledge the registration notice.</label>
-        <button style={button} type="submit" disabled={busy || !ack || !Number.isFinite(years) || years < 12 || years > 17}>{busy ? "Saving..." : "Submit teen registration"}</button>
-      </form>
-      {message && <p role="status" aria-live="polite">{message}</p>}
-      </>}
-    </section>
-  );
-}
-
-
-type WellbeingProfile = { id: string; display_name: string; age_band: string };
-
-function TeenRegistration({ client }: { client: SupabaseClient }) {
-  const [profiles, setProfiles] = useState<WellbeingProfile[] | null>(null);
-  const [selected, setSelected] = useState<WellbeingProfile | null>(null);
-  const [nickname, setNickname] = useState("");
-  const [ageBand, setAgeBand] = useState("");
-  const [consent, setConsent] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [loadError, setLoadError] = useState(false);
-  const [clinical, setClinical] = useState(false);
-  const [reload, setReload] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoadError(false);
-    void (async () => {
-      try {
-        const { data, error } = await client.rpc("calgpt_list_wellbeing_profiles_v1");
-        if (error || !Array.isArray(data?.profiles)) throw new Error("Unable to load");
-        if (!cancelled) setProfiles(data.profiles);
-      } catch {
-        if (!cancelled) { setLoadError(true); setProfiles(null); }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [client, reload]);
-
-  async function registerWellbeing(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (busy || !consent || nickname.trim().length < 2 || !["12-14", "15-17"].includes(ageBand)) return;
-    setBusy(true); setMessage("");
+  async function revoke(p: PatientRecord) {
+    if (busy || !window.confirm("Withdraw caregiver access to this patient profile? The patient record will be retained.")) return;
+    setBusy(true);setMessage("");
     try {
-      const { data, error } = await client.rpc("calgpt_create_wellbeing_profile_v1", {
-        p_display_name: nickname.trim(), p_age_band: ageBand,
-        p_consent: consent, p_consent_version: "wellbeing-v1",
-      });
-      if (error || data?.state !== "wellbeing_active" || !data?.profile?.id) throw new Error("Unable to register");
-      const profile = data.profile as WellbeingProfile;
-      setProfiles(previous => [...(previous || []).filter(p => p.id !== profile.id), profile]);
-      setSelected(profile);
-      setNickname(""); setAgeBand(""); setConsent(false);
-      setMessage("Wellbeing profile registered successfully.");
-    } catch {
-      setMessage("Registration could not be completed. Check your details, choose a unique nickname and retry.");
-    } finally { setBusy(false); }
+      const {data,error}=await client.rpc("calgpt_revoke_dependent_access_v1",{p_id:p.id});
+      if (error || data!==true) throw new Error("Failed");
+      setRecords(prev=>(prev||[]).filter(r=>r.id!==p.id));setSelected(null);
+      setMessage("Caregiver access withdrawn.");
+    } catch {setMessage("Unable to withdraw access. Contact support.");}
+    finally {setBusy(false);}
   }
-
-  async function removeProfile(p: WellbeingProfile) {
-    if (busy || !window.confirm("Remove this wellbeing profile and withdraw consent for its storage?")) return;
-    setBusy(true); setMessage("");
-    try {
-      const { data, error } = await client.rpc("calgpt_remove_wellbeing_profile_v1", { p_id: p.id });
-      if (error || data !== true) throw new Error("Unable to remove");
-      setProfiles(previous => (previous || []).filter(x => x.id !== p.id));
-      setSelected(previous => previous?.id === p.id ? null : previous);
-      setMessage("Wellbeing profile removed.");
-    } catch { setMessage("Unable to remove profile. Please retry or contact account support."); }
-    finally { setBusy(false); }
-  }
-
-  if (clinical) return <section>
-    <button type="button" style={secondary} onClick={() => setClinical(false)}>Back to wellbeing profiles</button>
-    <ClinicalTeenRegistration client={client} />
-  </section>;
-
   if (selected) return <section>
-    <p role="status">{message || "Wellbeing profile active"}</p>
-    <h2>Welcome, {selected.display_name}</h2>
-    <p>Age group: {selected.age_band}</p>
-    <p>Explore healthy habits at your own pace.</p>
-    {[
-      ["🥗", "Food and nutrition", "Enjoy a variety of foods and regular meals that support growth."],
-      ["🌿", "Movement", "Find enjoyable activities and move at your own pace."],
-      ["🌙", "Sleep", "Build a comfortable bedtime routine and allow enough time for rest."],
-      ["💚", "Wellbeing", "Talk to a trusted adult or healthcare professional when you need support."],
-    ].map(([icon, title, body]) => <div key={title} style={{ ...panel, marginBottom: 12 }}>
-      <h3>{icon} {title}</h3><p>{body}</p>
-    </div>)}
-    <p>This is a general wellbeing profile. It does not grant medical-record access, clinical treatment or prescribing permissions.</p>
-    <button type="button" style={secondary} onClick={() => { setSelected(null); setMessage(""); }}>Back to family profiles</button>
+    {message && <p role="status">{message}</p>}
+    <PatientEHR patient={selected}/>
+    <button type="button" style={secondary} disabled={busy} onClick={()=>{setSelected(null);setMessage("");}}>Back to patients</button>
+    <button type="button" style={secondary} disabled={busy} onClick={()=>void revoke(selected)}>Withdraw caregiver access</button>
   </section>;
-
+  if(failed) return <section><p>Unable to load patient records. Confirm patient registration SQL is installed.</p><button type="button" style={secondary} onClick={()=>setReload(n=>n+1)}>Retry</button></section>;
+  if(records===null) return <p>Loading patients…</p>;
   return <section>
-    <h2>My teen wellbeing profiles</h2>
-    {loadError ? <>
-      <p>Unable to load wellbeing profiles. Confirm the wellbeing registration SQL has been installed.</p>
-      <button type="button" style={secondary} onClick={() => setReload(n => n + 1)}>Retry</button>
-    </> : profiles === null ? <p>Loading profiles…</p> : <>
-      {profiles.length === 0 && <p>No wellbeing profiles yet.</p>}
-      {profiles.map(p => <div key={p.id} style={{ ...panel, marginBottom: 12 }}>
-        <strong>{p.display_name}</strong><p>Age group: {p.age_band}</p>
-        <p>Wellbeing profile active</p>
-        <button type="button" style={button} disabled={busy} onClick={() => { setSelected(p); setMessage(""); }}>Open wellbeing profile</button>
-        <button type="button" style={secondary} disabled={busy} onClick={() => void removeProfile(p)}>Remove profile / withdraw consent</button>
-      </div>)}
-      <h2>Register teen wellbeing profile</h2>
-      <p>Registration opens general wellbeing resources immediately. Use a nickname, not the teen's full name. Do not enter medical information.</p>
-      <form onSubmit={registerWellbeing}>
-        <label style={label}>Nickname<input style={field} required minLength={2} maxLength={40} value={nickname} onChange={e => setNickname(e.target.value)} /></label>
-        <label style={label}>Age group<select style={field} required value={ageBand} onChange={e => setAgeBand(e.target.value)}>
-          <option value="">Select age group</option><option value="12-14">12–14 years</option><option value="15-17">15–17 years</option>
-        </select></label>
-        <p>CalGPT stores the nickname, age group and consent record under your caregiver account to make this profile available again. You can withdraw consent and remove this wellbeing profile. This does not authorise clinical services or medical-record access.</p>
-        <label style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
-          <input type="checkbox" required checked={consent} onChange={e => setConsent(e.target.checked)} />
-          I am legally competent to consent to processing this teen's information and consent to its storage for general wellbeing registration.
-        </label>
-        <button type="submit" style={button} disabled={busy || !consent || nickname.trim().length < 2 || !ageBand}>{busy ? "Registering…" : "Register and open profile"}</button>
-      </form>
-    </>}
+    <h2>My patients</h2>
+    {records.length===0 && <p>No patients registered yet.</p>}
+    {records.map(p=><div key={p.id} style={{...panel,marginBottom:12}}><strong>{p.full_name}</strong><p>{p.age} years</p><button type="button" style={button} onClick={()=>{setSelected(p);setMessage("");}}>Open patient EHR</button></div>)}
+    <h2>Register a teen patient (12–17)</h2>
+    <form onSubmit={register}>
+      <label style={label}>First name<input style={field} required maxLength={100} value={first} onChange={e=>setFirst(e.target.value)}/></label>
+      <label style={label}>Surname<input style={field} required maxLength={100} value={surname} onChange={e=>setSurname(e.target.value)}/></label>
+      <label style={label}>Date of birth<input style={field} type="date" required value={dob} onChange={e=>setDob(e.target.value)}/></label>
+      {Number.isFinite(years)&&<p>Age: {years} years{years<12||years>17?" — teen registration is for ages 12–17":""}</p>}
+      <label style={label}>Gender<select style={field} required value={gender} onChange={e=>setGender(e.target.value)}><option value="">Select gender</option>{["Male","Female","Other","Prefer not to say"].map(g=><option key={g}>{g}</option>)}</select></label>
+      <label style={label}>Country<input style={field} required maxLength={100} value={country} onChange={e=>setCountry(e.target.value)}/></label>
+      <label style={label}>Address (optional)<input style={field} maxLength={500} value={address} onChange={e=>setAddress(e.target.value)}/></label>
+      <label style={label}>Caregiver full name<input style={field} required minLength={2} maxLength={200} value={guardian} onChange={e=>setGuardian(e.target.value)}/></label>
+      <label style={label}>Relationship<select style={field} required value={relationship} onChange={e=>setRelationship(e.target.value)}><option value="">Select relationship</option>{["Mother","Father","Legal guardian","Other legally authorised caregiver"].map(r=><option key={r}>{r}</option>)}</select></label>
+      <div style={{display:"grid",gridTemplateColumns:"90px 1fr",gap:10}}><label style={label}>Dial code<input style={field} required maxLength={6} value={dial} onChange={e=>setDial(e.target.value)}/></label><label style={label}>Caregiver mobile<input style={field} type="tel" required minLength={5} maxLength={30} value={mobile} onChange={e=>setMobile(e.target.value)}/></label></div>
+      <p>These details create a patient demographic record linked to your caregiver account. They do not authorise treatment or access to confidential clinical records. You can withdraw caregiver access; contact CalGPT for data access or correction requests.</p>
+      <label style={{display:"flex",gap:9,alignItems:"flex-start"}}><input type="checkbox" required checked={consent} onChange={e=>setConsent(e.target.checked)}/>I confirm that I have lawful authority to consent to the processing of this teen's information for patient registration, and I consent to this registration.</label>
+      <button type="submit" style={button} disabled={busy||!consent||!Number.isFinite(years)||years<12||years>17}>{busy?"Registering…":"Register patient and open EHR"}</button>
+    </form>
     {message && <p role="status" aria-live="polite">{message}</p>}
-    <hr />
-    <p>Existing clinical registration requests remain separate and are not automatically approved.</p>
-    <button type="button" style={secondary} disabled={busy} onClick={() => setClinical(true)}>Clinical registration / existing requests</button>
   </section>;
 }
