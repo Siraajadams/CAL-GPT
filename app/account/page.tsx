@@ -106,13 +106,16 @@ export default function AccountPage() {
     useState<Access | null>(null);
 
   const [mode, setMode] =
-    useState<"login" | "signup">("login");
+    useState<"login" | "signup" | "reset">("login");
 
   const [kind, setKind] =
     useState<"adult" | "guardian" | "teen">("adult");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [recoveryReady, setRecoveryReady] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
   const [dob, setDob] = useState("");
   const [name, setName] = useState("");
   const [gender, setGender] = useState("");
@@ -132,158 +135,175 @@ export default function AccountPage() {
     setAck(false);
   }
 
+  // Explicit production URLs prevent fallback to another application's Site URL.
+  function confirmationUrl() {
+    return "https://cal-gpt.com/account?mode=login&kind=" +
+      (kind === "guardian" ? "guardian" : "adult");
+  }
+
+  function authMessage(error: unknown) {
+    const code = (error as { code?: string })?.code;
+    switch (code) {
+      case "invalid_credentials":
+        return "Incorrect email or password. If you have an existing account, use Forgot password.";
+      case "email_not_confirmed":
+        return "Confirm your email first, or select Resend confirmation email.";
+      case "weak_password":
+        return "Choose a stronger password.";
+      case "user_already_exists":
+        return "An account may already exist. Sign in or use Forgot password.";
+      case "over_email_send_rate_limit":
+      case "over_request_rate_limit":
+        return "Too many requests. Try again later.";
+      case "email_address_not_authorized":
+        return "Email delivery is restricted. Contact support.";
+      case "otp_expired":
+        return "This link has expired. Request a new email.";
+      default:
+        return "Unable to complete authentication. Try again or contact support.";
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
-
-    const url =
-      process.env.NEXT_PUBLIC_SUPABASE_URL;
-
-    const key =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
+    let recoveryEvent = false;
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     if (!url || !key) {
       setMessage("Supabase configuration is missing.");
       setBusy(false);
       return;
     }
 
+    const params = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const guardian = params.get("kind") === "guardian";
+    const reset = params.get("mode") === "reset" || hash.get("type") === "recovery";
+    setKind(guardian ? "guardian" : "adult");
+    setMode(reset ? "reset" : params.get("mode") === "signup" ||
+      (guardian && params.get("mode") !== "login") ? "signup" : "login");
+
     const sb = createClient(url, key, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
+      auth: { persistSession: false, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" },
+    });
+    setClient(sb);
+    const { data: listener } = sb.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
+      if (event === "PASSWORD_RECOVERY" && session) {
+        recoveryEvent = true;
+        setRecoveryReady(true);
+        setMode("reset");
+        setAccess(null);
+      }
     });
 
-    setClient(sb);
-
-    const params = new URLSearchParams(
-      window.location.search
-    );
-
-    if (params.get("mode") === "signup") {
-      setMode("signup");
-    }
-
-    if (params.get("kind") === "guardian") {
-      setKind("guardian");
-    }
-
-    (async () => {
+    void (async () => {
       try {
-        const { data } = await sb.auth.getSession();
-
-        if (!data.session || cancelled) return;
-
-        const status = await sb.rpc(
-          "calgpt_account_status_v2"
-        );
-
+        const { data, error } = await sb.auth.getSession();
         if (cancelled) return;
-
+        if (error) throw error;
+        if (hash.get("error") || params.get("error")) {
+          setMessage("This email link is invalid or expired. Request a fresh link.");
+          return;
+        }
+        if (reset || recoveryEvent) {
+          setRecoveryReady(Boolean(data.session && (recoveryEvent || hash.get("type") === "recovery")));
+          setMode("reset");
+          return;
+        }
+        if (!data.session) return;
+        setSignedIn(true);
+        setEmail(data.session.user.email || "");
+        const status = await sb.rpc("calgpt_account_status_v2");
+        if (cancelled) return;
         if (status.error) throw status.error;
-
+        if (!status.data?.state) throw new Error("Missing account status");
         applyAccess(status.data as Access);
       } catch {
-        if (!cancelled) {
-          setMessage(
-            "Account service unavailable. Confirm SQL 24 is installed."
-          );
-        }
+        if (!cancelled) setMessage("Unable to complete the email link or retrieve account status. Request a fresh link or retry account status.");
       } finally {
         if (!cancelled) setBusy(false);
       }
     })();
-
-    return () => {
-      cancelled = true;
-      sb.auth.stopAutoRefresh();
-    };
+    return () => { cancelled = true; listener.subscription.unsubscribe(); sb.auth.stopAutoRefresh(); };
   }, []);
 
   async function refresh() {
     if (!client) return;
-
-    const result = await client.rpc(
-      "calgpt_account_status_v2"
-    );
-
+    const result = await client.rpc("calgpt_account_status_v2");
     if (result.error) throw result.error;
-
+    if (!result.data?.state) throw new Error("Missing account status");
     applyAccess(result.data as Access);
   }
 
-  async function authenticate(
-    e: FormEvent<HTMLFormElement>
-  ) {
+  async function authenticate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-
-    if (
-      !client ||
-      busy ||
-      (mode === "signup" &&
-        (kind === "teen" || !authAck))
-    ) {
-      return;
-    }
-
+    if (!client || busy || mode === "reset" || (mode === "signup" && (kind === "teen" || !authAck))) return;
     setBusy(true);
     setMessage("");
-
     try {
       if (mode === "signup") {
-        const { data, error } =
-          await client.auth.signUp({
-            email: email.trim(),
-            password,
-            options: {
-              emailRedirectTo:
-                window.location.origin +
-                "/account" +
-                (kind === "guardian"
-                  ? "?kind=guardian"
-                  : ""),
-            },
-          });
-
+        const { data, error } = await client.auth.signUp({
+          email: email.trim(), password,
+          options: { emailRedirectTo: confirmationUrl() },
+        });
         if (error) throw error;
-
         if (!data.session) {
           setMode("login");
-
-          setMessage(
-            "Open the email confirmation link, then sign in."
-          );
-
+          setMessage("Check your inbox for the confirmation email. Open the newest link, then continue here. If you already have an account, sign in or reset your password.");
           return;
         }
       } else {
-        const { error } =
-          await client.auth.signInWithPassword({
-            email: email.trim(),
-            password,
-          });
-
+        const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
         if (error) throw error;
       }
-
-      try {
-        await refresh();
-      } catch {
-        setMessage(
-          "Signed in, but account service did not respond. Install SQL 24 and retry."
-        );
-      }
-    } catch {
-      setMessage(
-        mode === "login"
-          ? "Unable to sign in. Check your login details and email confirmation."
-          : "Unable to create account. Check your details and try again."
-      );
+      setSignedIn(true);
+      try { await refresh(); }
+      catch { setMessage("Signed in, but account status is unavailable. Select Retry account status."); }
+    } catch (error) {
+      setMessage(authMessage(error));
     } finally {
-      setPassword("");
-      setBusy(false);
+      setPassword(""); setShowPassword(false); setBusy(false);
     }
+  }
+
+  async function sendConfirmation() {
+    if (!client || busy) return;
+    if (!email.trim()) { setMessage("Enter your email first."); return; }
+    setBusy(true); setMessage("");
+    try {
+      const { error } = await client.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: confirmationUrl() } });
+      if (error) throw error;
+      setMessage("If confirmation is still required, a new email will be sent. Use the newest link.");
+    } catch (error) { setMessage(authMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  async function requestPasswordReset() {
+    if (!client || busy) return;
+    if (!email.trim()) { setMessage("Enter your email first."); return; }
+    setBusy(true); setMessage("");
+    try {
+      const { error } = await client.auth.resetPasswordForEmail(email.trim(), { redirectTo: "https://cal-gpt.com/account?mode=reset" });
+      if (error) throw error;
+      setMessage("If the account is eligible, a password reset link will be sent. Open the newest email.");
+    } catch (error) { setMessage(authMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  async function savePassword(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!client || busy || !recoveryReady || password.length < 8) return;
+    setBusy(true); setMessage("");
+    try {
+      const { error } = await client.auth.updateUser({ password });
+      if (error) throw error;
+      await client.auth.signOut({ scope: "local" });
+      setRecoveryReady(false); setSignedIn(false); setAccess(null);
+      setMode("login"); setPassword(""); setShowPassword(false);
+      setMessage("Password updated. Sign in with your new password. Choose caregiver sign-in if applicable.");
+    } catch (error) { setMessage(authMessage(error)); }
+    finally { setBusy(false); }
   }
 
   async function register(
@@ -377,6 +397,9 @@ export default function AccountPage() {
       });
     } finally {
       setAccess(null);
+      setSignedIn(false);
+      setRecoveryReady(false);
+      setShowPassword(false);
       setShowGP(false);
       setShowTeen(false);
       setEmail("");
@@ -463,7 +486,19 @@ export default function AccountPage() {
         </div>
 
         <section style={panel}>
-          {showTeen ? (
+          {mode === "reset" ? (
+            <>
+              <h1>Reset password</h1>
+              {recoveryReady ? <form onSubmit={savePassword}>
+                <label style={label}>New password
+                  <input style={field} type={showPassword ? "text" : "password"} required minLength={8} autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} />
+                </label>
+                <button type="button" style={secondary} onClick={() => setShowPassword(v => !v)}>{showPassword ? "Hide password" : "Show password"}</button>
+                <button type="submit" style={button} disabled={busy}>Save new password</button>
+              </form> : <p>{busy ? "Checking recovery link…" : "This recovery link is missing or expired. Return to sign-in and request a new link."}</p>}
+              {!recoveryReady && <button type="button" style={secondary} disabled={busy} onClick={() => { setMode("login"); setPassword(""); setMessage(""); }}>Back to sign in</button>}
+            </>
+          ) : showTeen ? (
             <>
               <h1>Teen wellbeing</h1>
 
@@ -514,8 +549,8 @@ export default function AccountPage() {
             <>
               <h1>
                 {mode === "signup"
-                  ? "Create your account"
-                  : "Welcome back"}
+                  ? (kind === "guardian" ? "Caregiver registration" : "Create your account")
+                  : (kind === "guardian" ? "Caregiver sign in" : "Welcome back")}
               </h1>
 
               {mode === "signup" && (
@@ -559,8 +594,19 @@ export default function AccountPage() {
                 </>
               )}
 
-              {(mode === "login" ||
-                kind !== "teen") && (
+              {mode === "login" && !signedIn && (
+                <label style={label}>Sign in as
+                  <select style={field} value={kind === "guardian" ? "guardian" : "adult"} onChange={e => setKind(e.target.value as "adult" | "guardian")}>
+                    <option value="adult">Adult</option>
+                    <option value="guardian">Parent / legal guardian</option>
+                  </select>
+                </label>
+              )}
+              {signedIn ? <>
+                <p>Signed in. Complete account status retrieval to continue.</p>
+                <button style={button} disabled={busy} onClick={retry}>Retry account status</button>
+                <button style={secondary} disabled={busy} onClick={logout}>Sign out</button>
+              </> : (mode === "login" || kind !== "teen") && (
                 <form onSubmit={authenticate}>
                   <label style={label}>
                     Email
@@ -582,7 +628,7 @@ export default function AccountPage() {
 
                     <input
                       style={field}
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       required
                       minLength={
                         mode === "signup"
@@ -600,6 +646,10 @@ export default function AccountPage() {
                       }
                     />
                   </label>
+
+                  <button type="button" style={secondary} onClick={() => setShowPassword(v => !v)} aria-pressed={showPassword}>
+                    {showPassword ? "Hide password" : "Show password"}
+                  </button>
 
                   {mode === "signup" && (
                     <>
@@ -645,9 +695,13 @@ export default function AccountPage() {
                 </form>
               )}
 
+              {!signedIn && mode === "login" && <>
+                <button type="button" style={secondary} disabled={busy || !client} onClick={requestPasswordReset}>Forgot password?</button>
+                <button type="button" style={secondary} disabled={busy || !client} onClick={sendConfirmation}>Resend confirmation email</button>
+              </>}
               <button
                 style={secondary}
-                disabled={busy}
+                disabled={busy || signedIn}
                 onClick={() => {
                   setMode(
                     mode === "login"
@@ -672,14 +726,7 @@ export default function AccountPage() {
                 Teen wellbeing
               </button>
 
-              {message.includes("Signed in") && (
-                <button
-                  style={secondary}
-                  onClick={retry}
-                >
-                  Retry account status
-                </button>
-              )}
+
             </>
           ) : registering ? (
             <>
@@ -1081,6 +1128,7 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
           <p>Profile activated</p>
         </div>
       ))}
+      {profiles !== null && !loadError && <>
       <h2>Register a teen (12–17)</h2>
       <p>Use fictional details during testing. Do not enter real adolescent details until the privacy and authorisation workflow is approved.</p>
       <form onSubmit={submit}>
@@ -1108,6 +1156,7 @@ function TeenRegistration({ client }: { client: SupabaseClient }) {
         <button style={button} type="submit" disabled={busy || !ack || !Number.isFinite(years) || years < 12 || years > 17}>{busy ? "Saving..." : "Submit teen registration"}</button>
       </form>
       {message && <p role="status" aria-live="polite">{message}</p>}
+      </>}
     </section>
   );
 }
