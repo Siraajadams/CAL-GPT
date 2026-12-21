@@ -1,76 +1,103 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+import {
+  failure,
+  patientContext,
+} from "../_calgpt-patient";
+
+export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
 
+    const ctx = await patientContext(
+      req,
+      body?.patientId
+    );
+
+    if (ctx.response) {
+      return ctx.response;
+    }
+
+    const category =
+      body.meal_type ??
+      body.category ??
+      "Meal";
+
+    const description =
+      body.visible_food ??
+      body.description;
+
+    const groups =
+      body.detected_groups ??
+      body.food_group ??
+      "";
+
+    if (
+      ![
+        "Breakfast",
+        "Lunch",
+        "Dinner",
+        "Snack",
+        "Meal",
+      ].includes(category) ||
+      typeof description !== "string" ||
+      !description.trim() ||
+      description.length > 500 ||
+      typeof groups !== "string" ||
+      groups.length > 300
+    ) {
+      return failure(
+        "Enter a valid meal description and category",
+        400
+      );
+    }
+
     const insertPayload = {
-      user_email: body.user_email || "",
-      meal_type: body.meal_type || "Meal",
-      calories: body.calories || 0,
-      detected_groups: body.detected_groups || "",
-      advice: body.advice || "",
-      confidence: body.confidence || "",
-      visible_food: body.visible_food || "",
+      category,
 
-      gender: body.gender || "",
-      age_band: body.age_band || "",
-      weight: body.weight || null,
-      height: body.height || null,
-      bmi: body.bmi || null,
+      description: description.trim(),
 
-      protein_g: body.protein_g || null,
-      carbs_g: body.carbs_g || null,
-      fat_g: body.fat_g || null,
-      sugar_g: body.sugar_g || null,
-      fibre_g: body.fibre_g || null,
+      food_group: groups,
 
-      health_score: body.health_score || null,
-      weight_loss_friendly: body.weight_loss_friendly || "",
-      diabetes_friendly: body.diabetes_friendly || "",
-      risk_flag: body.risk_flag || "",
+      confidence: body.confidence,
+
+      ...(ctx.adult
+        ? { calories: body.calories }
+        : {}),
     };
 
-    const { data, error } = await supabase
-      .from("calgpt_meal_scans")
-      .insert([insertPayload])
-      .select();
+    const { data, error } = await ctx.client.rpc(
+      "calgpt_dashboard_save_meal_v1",
+      {
+        p_id: ctx.patientId,
+        p_data: insertPayload,
+      }
+    );
 
-    if (error) {
-      console.error("SUPABASE INSERT ERROR:", error);
+    if (error || !data?.id) {
+      console.error(
+        "SUPABASE INSERT ERROR:",
+        error?.code || "no_record_returned"
+      );
 
-      return NextResponse.json(
-        {
-          success: false,
-          error,
-        },
-        { status: 500 }
+      return failure(
+        "Meal could not be saved. Please try again.",
+        500
       );
     }
 
     return NextResponse.json({
       success: true,
-      data,
+      data: [data],
     });
 
-  } catch (err: any) {
-    console.error("SERVER ERROR:", err);
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: {
-          message: err.message,
-          details: err.stack,
-        },
-      },
-      { status: 500 }
+  } catch {
+    return failure(
+      "Meal could not be saved.",
+      500
     );
   }
 }
