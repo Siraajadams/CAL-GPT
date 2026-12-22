@@ -13,6 +13,7 @@ import {
 } from "@supabase/supabase-js";
 
 import GPConsultationForm from "./GPConsultationForm";
+import PatientDashboard from "./PatientDashboard";
 
 type Access = {
   state:
@@ -116,16 +117,19 @@ export default function AccountPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [recoveryReady, setRecoveryReady] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+
   const [dob, setDob] = useState("");
   const [name, setName] = useState("");
   const [gender, setGender] = useState("");
   const [country, setCountry] = useState("South Africa");
   const [dial, setDial] = useState("+27");
   const [mobile, setMobile] = useState("");
+
   const [ack, setAck] = useState(false);
   const [authAck, setAuthAck] = useState(false);
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState("");
+
   const [showGP, setShowGP] = useState(false);
   const [showTeen, setShowTeen] = useState(false);
 
@@ -135,30 +139,39 @@ export default function AccountPage() {
     setAck(false);
   }
 
-  // Explicit production URLs prevent fallback to another application's Site URL.
   function confirmationUrl() {
-    return "https://cal-gpt.com/account?mode=login&kind=" +
-      (kind === "guardian" ? "guardian" : "adult");
+    return (
+      "https://cal-gpt.com/account?mode=login&kind=" +
+      (kind === "guardian" ? "guardian" : "adult")
+    );
   }
 
   function authMessage(error: unknown) {
     const code = (error as { code?: string })?.code;
+
     switch (code) {
       case "invalid_credentials":
         return "Incorrect email or password. If you have an existing account, use Forgot password.";
+
       case "email_not_confirmed":
         return "Confirm your email first, or select Resend confirmation email.";
+
       case "weak_password":
         return "Choose a stronger password.";
+
       case "user_already_exists":
         return "An account may already exist. Sign in or use Forgot password.";
+
       case "over_email_send_rate_limit":
       case "over_request_rate_limit":
         return "Too many requests. Try again later.";
+
       case "email_address_not_authorized":
         return "Email delivery is restricted. Contact support.";
+
       case "otp_expired":
         return "This link has expired. Request a new email.";
+
       default:
         return "Unable to complete authentication. Try again or contact support.";
     }
@@ -167,8 +180,10 @@ export default function AccountPage() {
   useEffect(() => {
     let cancelled = false;
     let recoveryEvent = false;
+
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
     if (!url || !key) {
       setMessage("Supabase configuration is missing.");
       setBusy(false);
@@ -176,134 +191,310 @@ export default function AccountPage() {
     }
 
     const params = new URLSearchParams(window.location.search);
-    const hash = new URLSearchParams(window.location.hash.slice(1));
+
+    const hash = new URLSearchParams(
+      window.location.hash.slice(1)
+    );
+
     const guardian = params.get("kind") === "guardian";
-    const reset = params.get("mode") === "reset" || hash.get("type") === "recovery";
+
+    const reset =
+      params.get("mode") === "reset" ||
+      hash.get("type") === "recovery";
+
     setKind(guardian ? "guardian" : "adult");
-    setMode(reset ? "reset" : params.get("mode") === "signup" ||
-      (guardian && params.get("mode") !== "login") ? "signup" : "login");
+
+    setMode(
+      reset
+        ? "reset"
+        : params.get("mode") === "signup" ||
+          (guardian && params.get("mode") !== "login")
+        ? "signup"
+        : "login"
+    );
 
     const sb = createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: true, detectSessionInUrl: true, flowType: "implicit" },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        flowType: "implicit",
+      },
     });
+
     setClient(sb);
-    const { data: listener } = sb.auth.onAuthStateChange((event, session) => {
-      if (cancelled) return;
-      if (event === "PASSWORD_RECOVERY" && session) {
-        recoveryEvent = true;
-        setRecoveryReady(true);
-        setMode("reset");
-        setAccess(null);
+
+    const { data: listener } = sb.auth.onAuthStateChange(
+      (event, session) => {
+        if (cancelled) return;
+
+        if (event === "PASSWORD_RECOVERY" && session) {
+          recoveryEvent = true;
+          setRecoveryReady(true);
+          setMode("reset");
+          setAccess(null);
+        }
       }
-    });
+    );
 
     void (async () => {
       try {
         const { data, error } = await sb.auth.getSession();
+
         if (cancelled) return;
+
         if (error) throw error;
+
         if (hash.get("error") || params.get("error")) {
-          setMessage("This email link is invalid or expired. Request a fresh link.");
+          setMessage(
+            "This email link is invalid or expired. Request a fresh link."
+          );
           return;
         }
+
         if (reset || recoveryEvent) {
-          setRecoveryReady(Boolean(data.session && (recoveryEvent || hash.get("type") === "recovery")));
+          setRecoveryReady(
+            Boolean(
+              data.session &&
+                (recoveryEvent ||
+                  hash.get("type") === "recovery")
+            )
+          );
+
           setMode("reset");
           return;
         }
+
         if (!data.session) return;
+
         setSignedIn(true);
         setEmail(data.session.user.email || "");
-        const status = await sb.rpc("calgpt_account_status_v2");
+
+        const status = await sb.rpc(
+          "calgpt_account_status_v2"
+        );
+
         if (cancelled) return;
+
         if (status.error) throw status.error;
-        if (!status.data?.state) throw new Error("Missing account status");
+
+        if (!status.data?.state) {
+          throw new Error("Missing account status");
+        }
+
         applyAccess(status.data as Access);
       } catch {
-        if (!cancelled) setMessage("Unable to complete the email link or retrieve account status. Request a fresh link or retry account status.");
+        if (!cancelled) {
+          setMessage(
+            "Unable to complete the email link or retrieve account status. Request a fresh link or retry account status."
+          );
+        }
       } finally {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) {
+          setBusy(false);
+        }
       }
     })();
-    return () => { cancelled = true; listener.subscription.unsubscribe(); sb.auth.stopAutoRefresh(); };
+
+    return () => {
+      cancelled = true;
+      listener.subscription.unsubscribe();
+      sb.auth.stopAutoRefresh();
+    };
   }, []);
 
   async function refresh() {
     if (!client) return;
-    const result = await client.rpc("calgpt_account_status_v2");
+
+    const result = await client.rpc(
+      "calgpt_account_status_v2"
+    );
+
     if (result.error) throw result.error;
-    if (!result.data?.state) throw new Error("Missing account status");
+
+    if (!result.data?.state) {
+      throw new Error("Missing account status");
+    }
+
     applyAccess(result.data as Access);
   }
 
-  async function authenticate(e: FormEvent<HTMLFormElement>) {
+  async function authenticate(
+    e: FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
-    if (!client || busy || mode === "reset" || (mode === "signup" && (kind === "teen" || !authAck))) return;
+
+    if (
+      !client ||
+      busy ||
+      mode === "reset" ||
+      (mode === "signup" &&
+        (kind === "teen" || !authAck))
+    ) {
+      return;
+    }
+
     setBusy(true);
     setMessage("");
+
     try {
       if (mode === "signup") {
         const { data, error } = await client.auth.signUp({
-          email: email.trim(), password,
-          options: { emailRedirectTo: confirmationUrl() },
+          email: email.trim(),
+          password,
+          options: {
+            emailRedirectTo: confirmationUrl(),
+          },
         });
+
         if (error) throw error;
+
         if (!data.session) {
           setMode("login");
-          setMessage("Check your inbox for the confirmation email. Open the newest link, then continue here. If you already have an account, sign in or reset your password.");
+
+          setMessage(
+            "Check your inbox for the confirmation email. Open the newest link, then continue here. If you already have an account, sign in or reset your password."
+          );
+
           return;
         }
       } else {
-        const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+        const { error } =
+          await client.auth.signInWithPassword({
+            email: email.trim(),
+            password,
+          });
+
         if (error) throw error;
       }
+
       setSignedIn(true);
-      try { await refresh(); }
-      catch { setMessage("Signed in, but account status is unavailable. Select Retry account status."); }
+
+      try {
+        await refresh();
+      } catch {
+        setMessage(
+          "Signed in, but account status is unavailable. Select Retry account status."
+        );
+      }
     } catch (error) {
       setMessage(authMessage(error));
     } finally {
-      setPassword(""); setShowPassword(false); setBusy(false);
+      setPassword("");
+      setShowPassword(false);
+      setBusy(false);
     }
   }
 
   async function sendConfirmation() {
     if (!client || busy) return;
-    if (!email.trim()) { setMessage("Enter your email first."); return; }
-    setBusy(true); setMessage("");
+
+    if (!email.trim()) {
+      setMessage("Enter your email first.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
     try {
-      const { error } = await client.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: confirmationUrl() } });
+      const { error } = await client.auth.resend({
+        type: "signup",
+        email: email.trim(),
+        options: {
+          emailRedirectTo: confirmationUrl(),
+        },
+      });
+
       if (error) throw error;
-      setMessage("If confirmation is still required, a new email will be sent. Use the newest link.");
-    } catch (error) { setMessage(authMessage(error)); }
-    finally { setBusy(false); }
+
+      setMessage(
+        "If confirmation is still required, a new email will be sent. Use the newest link."
+      );
+    } catch (error) {
+      setMessage(authMessage(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function requestPasswordReset() {
     if (!client || busy) return;
-    if (!email.trim()) { setMessage("Enter your email first."); return; }
-    setBusy(true); setMessage("");
+
+    if (!email.trim()) {
+      setMessage("Enter your email first.");
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
     try {
-      const { error } = await client.auth.resetPasswordForEmail(email.trim(), { redirectTo: "https://cal-gpt.com/account?mode=reset" });
+      const { error } =
+        await client.auth.resetPasswordForEmail(
+          email.trim(),
+          {
+            redirectTo:
+              "https://cal-gpt.com/account?mode=reset",
+          }
+        );
+
       if (error) throw error;
-      setMessage("If the account is eligible, a password reset link will be sent. Open the newest email.");
-    } catch (error) { setMessage(authMessage(error)); }
-    finally { setBusy(false); }
+
+      setMessage(
+        "If the account is eligible, a password reset link will be sent. Open the newest email."
+      );
+    } catch (error) {
+      setMessage(authMessage(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function savePassword(e: FormEvent<HTMLFormElement>) {
+  async function savePassword(
+    e: FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
-    if (!client || busy || !recoveryReady || password.length < 8) return;
-    setBusy(true); setMessage("");
+
+    if (
+      !client ||
+      busy ||
+      !recoveryReady ||
+      password.length < 8
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
     try {
-      const { error } = await client.auth.updateUser({ password });
+      const { error } =
+        await client.auth.updateUser({
+          password,
+        });
+
       if (error) throw error;
-      await client.auth.signOut({ scope: "local" });
-      setRecoveryReady(false); setSignedIn(false); setAccess(null);
-      setMode("login"); setPassword(""); setShowPassword(false);
-      setMessage("Password updated. Sign in with your new password. Choose caregiver sign-in if applicable.");
-    } catch (error) { setMessage(authMessage(error)); }
-    finally { setBusy(false); }
+
+      await client.auth.signOut({
+        scope: "local",
+      });
+
+      setRecoveryReady(false);
+      setSignedIn(false);
+      setAccess(null);
+      setMode("login");
+      setPassword("");
+      setShowPassword(false);
+
+      setMessage(
+        "Password updated. Sign in with your new password. Choose caregiver sign-in if applicable."
+      );
+    } catch (error) {
+      setMessage(authMessage(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function register(
@@ -426,9 +617,7 @@ export default function AccountPage() {
     try {
       await refresh();
     } catch {
-      setMessage(
-        "Account service unavailable."
-      );
+      setMessage("Account service unavailable.");
     } finally {
       setBusy(false);
     }
@@ -455,8 +644,7 @@ export default function AccountPage() {
 
   const needsFields =
     pilotEnrol ||
-    (kind === "adult" &&
-      !access?.existing_profile);
+    (kind === "adult" && !access?.existing_profile);
 
   return (
     <main
@@ -489,22 +677,77 @@ export default function AccountPage() {
           {mode === "reset" ? (
             <>
               <h1>Reset password</h1>
-              {recoveryReady ? <form onSubmit={savePassword}>
-                <label style={label}>New password
-                  <input style={field} type={showPassword ? "text" : "password"} required minLength={8} autoComplete="new-password" value={password} onChange={e => setPassword(e.target.value)} />
-                </label>
-                <button type="button" style={secondary} onClick={() => setShowPassword(v => !v)}>{showPassword ? "Hide password" : "Show password"}</button>
-                <button type="submit" style={button} disabled={busy}>Save new password</button>
-              </form> : <p>{busy ? "Checking recovery link…" : "This recovery link is missing or expired. Return to sign-in and request a new link."}</p>}
-              {!recoveryReady && <button type="button" style={secondary} disabled={busy} onClick={() => { setMode("login"); setPassword(""); setMessage(""); }}>Back to sign in</button>}
+
+              {recoveryReady ? (
+                <form onSubmit={savePassword}>
+                  <label style={label}>
+                    New password
+
+                    <input
+                      style={field}
+                      type={
+                        showPassword ? "text" : "password"
+                      }
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) =>
+                        setPassword(e.target.value)
+                      }
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    style={secondary}
+                    onClick={() =>
+                      setShowPassword((v) => !v)
+                    }
+                  >
+                    {showPassword
+                      ? "Hide password"
+                      : "Show password"}
+                  </button>
+
+                  <button
+                    type="submit"
+                    style={button}
+                    disabled={busy}
+                  >
+                    Save new password
+                  </button>
+                </form>
+              ) : (
+                <p>
+                  {busy
+                    ? "Checking recovery link..."
+                    : "This recovery link is missing or expired. Return to sign-in and request a new link."}
+                </p>
+              )}
+
+              {!recoveryReady && (
+                <button
+                  type="button"
+                  style={secondary}
+                  disabled={busy}
+                  onClick={() => {
+                    setMode("login");
+                    setPassword("");
+                    setMessage("");
+                  }}
+                >
+                  Back to sign in
+                </button>
+              )}
             </>
           ) : showTeen ? (
             <>
               <h1>Teen wellbeing</h1>
 
               <p>
-                Explore general wellbeing without
-                entering personal or medical details.
+                Explore general wellbeing without entering
+                personal or medical details.
               </p>
 
               <ul>
@@ -515,8 +758,8 @@ export default function AccountPage() {
               </ul>
 
               <p>
-                Ask your parent or legal guardian
-                to start the registration request.
+                Ask your parent or legal guardian to start
+                the registration request.
               </p>
 
               {!access ? (
@@ -533,8 +776,8 @@ export default function AccountPage() {
                 </button>
               ) : (
                 <p>
-                  Sign out first to register
-                  using the guardian's own account.
+                  Sign out first to register using the
+                  guardian's own account.
                 </p>
               )}
 
@@ -549,8 +792,12 @@ export default function AccountPage() {
             <>
               <h1>
                 {mode === "signup"
-                  ? (kind === "guardian" ? "Caregiver registration" : "Create your account")
-                  : (kind === "guardian" ? "Caregiver sign in" : "Welcome back")}
+                  ? kind === "guardian"
+                    ? "Caregiver registration"
+                    : "Create your account"
+                  : kind === "guardian"
+                  ? "Caregiver sign in"
+                  : "Welcome back"}
               </h1>
 
               {mode === "signup" && (
@@ -565,7 +812,6 @@ export default function AccountPage() {
                         setKind(
                           e.target.value as typeof kind
                         );
-
                         setAuthAck(false);
                       }}
                     >
@@ -595,110 +841,184 @@ export default function AccountPage() {
               )}
 
               {mode === "login" && !signedIn && (
-                <label style={label}>Sign in as
-                  <select style={field} value={kind === "guardian" ? "guardian" : "adult"} onChange={e => setKind(e.target.value as "adult" | "guardian")}>
-                    <option value="adult">Adult</option>
-                    <option value="guardian">Parent / legal guardian</option>
+                <label style={label}>
+                  Sign in as
+
+                  <select
+                    style={field}
+                    value={
+                      kind === "guardian"
+                        ? "guardian"
+                        : "adult"
+                    }
+                    onChange={(e) =>
+                      setKind(
+                        e.target.value as
+                          | "adult"
+                          | "guardian"
+                      )
+                    }
+                  >
+                    <option value="adult">
+                      Adult
+                    </option>
+
+                    <option value="guardian">
+                      Parent / legal guardian
+                    </option>
                   </select>
                 </label>
               )}
-              {signedIn ? <>
-                <p>Signed in. Complete account status retrieval to continue.</p>
-                <button style={button} disabled={busy} onClick={retry}>Retry account status</button>
-                <button style={secondary} disabled={busy} onClick={logout}>Sign out</button>
-              </> : (mode === "login" || kind !== "teen") && (
-                <form onSubmit={authenticate}>
-                  <label style={label}>
-                    Email
 
-                    <input
-                      style={field}
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={email}
-                      onChange={(e) =>
-                        setEmail(e.target.value)
-                      }
-                    />
-                  </label>
-
-                  <label style={label}>
-                    Password
-
-                    <input
-                      style={field}
-                      type={showPassword ? "text" : "password"}
-                      required
-                      minLength={
-                        mode === "signup"
-                          ? 8
-                          : undefined
-                      }
-                      autoComplete={
-                        mode === "signup"
-                          ? "new-password"
-                          : "current-password"
-                      }
-                      value={password}
-                      onChange={(e) =>
-                        setPassword(e.target.value)
-                      }
-                    />
-                  </label>
-
-                  <button type="button" style={secondary} onClick={() => setShowPassword(v => !v)} aria-pressed={showPassword}>
-                    {showPassword ? "Hide password" : "Show password"}
-                  </button>
-
-                  {mode === "signup" && (
-                    <>
-                      <p style={{ fontSize: 13 }}>
-                        {privacyNotice}
-                      </p>
-
-                      <label>
-                        <input
-                          type="checkbox"
-                          required
-                          checked={authAck}
-                          onChange={(e) =>
-                            setAuthAck(
-                              e.target.checked
-                            )
-                          }
-                        />
-
-                        I am at least 18 years old
-                        and agree to create my own
-                        account.
-                      </label>
-                    </>
-                  )}
+              {signedIn ? (
+                <>
+                  <p>
+                    Signed in. Complete account status
+                    retrieval to continue.
+                  </p>
 
                   <button
                     style={button}
-                    type="submit"
-                    disabled={
-                      busy ||
-                      !client ||
-                      (mode === "signup" &&
-                        !authAck)
-                    }
+                    disabled={busy}
+                    onClick={retry}
                   >
-                    {busy
-                      ? "Please wait..."
-                      : mode === "signup"
+                    Retry account status
+                  </button>
+
+                  <button
+                    style={secondary}
+                    disabled={busy}
+                    onClick={logout}
+                  >
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                (mode === "login" ||
+                  kind !== "teen") && (
+                  <form onSubmit={authenticate}>
+                    <label style={label}>
+                      Email
+
+                      <input
+                        style={field}
+                        type="email"
+                        autoComplete="email"
+                        required
+                        value={email}
+                        onChange={(e) =>
+                          setEmail(e.target.value)
+                        }
+                      />
+                    </label>
+
+                    <label style={label}>
+                      Password
+
+                      <input
+                        style={field}
+                        type={
+                          showPassword
+                            ? "text"
+                            : "password"
+                        }
+                        required
+                        minLength={
+                          mode === "signup"
+                            ? 8
+                            : undefined
+                        }
+                        autoComplete={
+                          mode === "signup"
+                            ? "new-password"
+                            : "current-password"
+                        }
+                        value={password}
+                        onChange={(e) =>
+                          setPassword(e.target.value)
+                        }
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      style={secondary}
+                      onClick={() =>
+                        setShowPassword((v) => !v)
+                      }
+                      aria-pressed={showPassword}
+                    >
+                      {showPassword
+                        ? "Hide password"
+                        : "Show password"}
+                    </button>
+
+                    {mode === "signup" && (
+                      <>
+                        <p style={{ fontSize: 13 }}>
+                          {privacyNotice}
+                        </p>
+
+                        <label>
+                          <input
+                            type="checkbox"
+                            required
+                            checked={authAck}
+                            onChange={(e) =>
+                              setAuthAck(
+                                e.target.checked
+                              )
+                            }
+                          />
+
+                          I am at least 18 years old and
+                          agree to create my own account.
+                        </label>
+                      </>
+                    )}
+
+                    <button
+                      style={button}
+                      type="submit"
+                      disabled={
+                        busy ||
+                        !client ||
+                        (mode === "signup" &&
+                          !authAck)
+                      }
+                    >
+                      {busy
+                        ? "Please wait..."
+                        : mode === "signup"
                         ? "Create account"
                         : "Sign in"}
-                  </button>
-                </form>
+                    </button>
+                  </form>
+                )
               )}
 
-              {!signedIn && mode === "login" && <>
-                <button type="button" style={secondary} disabled={busy || !client} onClick={requestPasswordReset}>Forgot password?</button>
-                <button type="button" style={secondary} disabled={busy || !client} onClick={sendConfirmation}>Resend confirmation email</button>
-              </>}
+              {!signedIn && mode === "login" && (
+                <>
+                  <button
+                    type="button"
+                    style={secondary}
+                    disabled={busy || !client}
+                    onClick={requestPasswordReset}
+                  >
+                    Forgot password?
+                  </button>
+
+                  <button
+                    type="button"
+                    style={secondary}
+                    disabled={busy || !client}
+                    onClick={sendConfirmation}
+                  >
+                    Resend confirmation email
+                  </button>
+                </>
+              )}
+
               <button
                 style={secondary}
                 disabled={busy || signedIn}
@@ -725,8 +1045,6 @@ export default function AccountPage() {
               >
                 Teen wellbeing
               </button>
-
-
             </>
           ) : registering ? (
             <>
@@ -751,7 +1069,6 @@ export default function AccountPage() {
                       setKind(
                         e.target.value as typeof kind
                       );
-
                       setAck(false);
                     }}
                   >
@@ -879,8 +1196,8 @@ export default function AccountPage() {
                 {access.existing_profile &&
                   kind === "adult" && (
                     <p>
-                      Existing health and lifestyle
-                      records will be retained.
+                      Existing health and lifestyle records
+                      will be retained.
                     </p>
                   )}
 
@@ -893,9 +1210,9 @@ export default function AccountPage() {
                 {kind === "guardian" &&
                   !pilotEnrol && (
                     <p>
-                      Enter your own adult details
-                      only. No child health
-                      information is collected.
+                      Enter your own adult details only.
+                      No child health information is
+                      collected.
                     </p>
                   )}
 
@@ -922,10 +1239,10 @@ export default function AccountPage() {
                   {busy
                     ? "Saving..."
                     : pilotEnrol
-                      ? "Save test enrolment"
-                      : kind === "guardian"
-                        ? "Continue to patient registration"
-                        : "Activate my account"}
+                    ? "Save test enrolment"
+                    : kind === "guardian"
+                    ? "Continue to patient registration"
+                    : "Activate my account"}
                 </button>
               </form>
             </>
@@ -954,47 +1271,24 @@ export default function AccountPage() {
             </>
           ) : access.state === "active" ? (
             <>
-              <h1>
-                Welcome,{" "}
-                {access.full_name || "CalGPT member"}
-              </h1>
-
-              <p
-                style={{
-                  color: "#137c61",
-                  fontWeight: 700,
-                }}
-              >
-                Account active
-              </p>
-
-              <p>
-                Registration successful. No routine
-                administrator approval is required.
-              </p>
-
-              <>{client && <AdultPatientRecord client={client} />}</>
-              <h2>GP consultations</h2>
-
-              <p>
-                Clinical services and live payments
-                are not yet connected to this
-                registration workflow.
-              </p>
+              {client && (
+                <AdultPatientRecord client={client} />
+              )}
             </>
           ) : access.state === "guardian_requested" ? (
             <>
-              {client && <TeenRegistration client={client} />}
+              {client && (
+                <TeenRegistration client={client} />
+              )}
             </>
-          ) : access.state ===
-            "guardian_required" ? (
+          ) : access.state === "guardian_required" ? (
             <>
               <h1>Teen registration</h1>
 
               <p>
-                Ask your parent or legal guardian
-                to initiate registration with their
-                own adult account.
+                Ask your parent or legal guardian to
+                initiate registration with their own adult
+                account.
               </p>
 
               <button
@@ -1009,19 +1303,17 @@ export default function AccountPage() {
               <h1>Confirm your email</h1>
 
               <p>
-                Open your email confirmation link
-                and sign in again.
+                Open your email confirmation link and sign
+                in again.
               </p>
             </>
-          ) : access.state ===
-            "pilot_unavailable" ? (
+          ) : access.state === "pilot_unavailable" ? (
             <>
               <h1>Test profile unavailable</h1>
 
               <p>
-                Your existing fictional pilot
-                eligibility is expired, incomplete
-                or restricted.
+                Your existing fictional pilot eligibility
+                is expired, incomplete or restricted.
               </p>
 
               <button
@@ -1036,17 +1328,14 @@ export default function AccountPage() {
               <h1>Account support required</h1>
 
               <p>
-                Existing restricted or conflicting
-                account details have been retained.
+                Existing restricted or conflicting account
+                details have been retained.
               </p>
             </>
           )}
 
           {message && (
-            <p
-              role="status"
-              aria-live="polite"
-            >
+            <p role="status" aria-live="polite">
               {message}
             </p>
           )}
@@ -1068,245 +1357,620 @@ export default function AccountPage() {
 }
 
 
+// PATIENT RECORD
+
 type PatientRecord = {
-  id: string; full_name: string; dob: string; age: number; gender: string;
-  country: string; dial_code: string; mobile: string; address: string | null;
-  guardian_name: string | null; relationship: string | null; guardian_email: string | null;
+  id: string;
+  full_name: string;
+  dob: string;
+  age: number;
+  gender: string;
+  country: string;
+  dial_code: string;
+  mobile: string;
+  address: string | null;
+  guardian_name: string | null;
+  relationship: string | null;
+  guardian_email: string | null;
 };
 
-// The same patient demographic EHR view is used for adult and dependent records.
-function PatientEHR({ patient }: { patient: PatientRecord }) {
-  const items: [string, string | number | null][] = [
-    ["Patient name", patient.full_name], ["Date of birth", patient.dob],
-    ["Age", patient.age], ["Gender", patient.gender],
-    [patient.guardian_name ? "Caregiver mobile" : "Mobile", `${patient.dial_code || ""} ${patient.mobile || ""}`.trim()],
-    ["Address", patient.address], ["Country", patient.country],
-    ...(patient.guardian_name ? [["Caregiver", patient.guardian_name], ["Relationship", patient.relationship], ["Caregiver email", patient.guardian_email]] as [string, string | null][] : []),
-    ["Patient record ID", patient.id],
-  ];
-  return <section>
-    <h2>Patient EHR</h2>
-    <p style={{ color: "#137c61", fontWeight: 700 }}>Patient profile registered</p>
-    <div style={{ ...panel, padding: 15, overflowWrap: "anywhere" }}>
-      {items.map(([k,v]) => <p key={k} style={{ margin: "9px 0" }}><strong>{k}: </strong>{v ?? "Not recorded"}</p>)}
-    </div>
-    <p>Patient demographics are saved. Clinical history, consultation and treatment permissions are not enabled by registration.</p>
-  </section>;
-}
 
-function AdultPatientRecord({ client }: { client: SupabaseClient }) {
-  const [records, setRecords] = useState<PatientRecord[] | null>(null);
+// ADULT DASHBOARD
+
+function AdultPatientRecord({
+  client,
+}: {
+  client: SupabaseClient;
+}) {
+  const [records, setRecords] =
+    useState<PatientRecord[] | null>(null);
+
   const [error, setError] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
+
     void (async () => {
       try {
-        const {data,error} = await client.rpc("calgpt_patient_demographics_v1");
-        if (error || !Array.isArray(data?.profiles)) throw new Error("Load failed");
-        if (!cancelled) setRecords(data.profiles);
-      } catch { if (!cancelled) setError(true); }
+        const { data, error } = await client.rpc(
+          "calgpt_patient_demographics_v1"
+        );
+
+        if (
+          error ||
+          !Array.isArray(data?.profiles)
+        ) {
+          throw new Error("Load failed");
+        }
+
+        if (!cancelled) {
+          setRecords(data.profiles);
+        }
+      } catch {
+        if (!cancelled) {
+          setError(true);
+        }
+      }
     })();
-    return () => { cancelled = true; };
-  },[client]);
-  if (error) return <p>Unable to load patient demographics. Sign in again or contact support.</p>;
-  if (records === null) return <p>Loading patient record…</p>;
-  return <>{records.map(p => <PatientEHR key={p.id} patient={p}/>)}</>;
-}
 
-// Patient dashboard uses the demographic record returned by the authenticated RPC.
-// Registration is not clinical consent. No clinical data, booking, or payment
-// is submitted from this dashboard until the clinical service is connected.
-function PatientDashboard({
-  patient,
-  onBack,
-  onWithdraw,
-  busy,
-}: {
-  patient: PatientRecord;
-  onBack: () => void;
-  onWithdraw: () => void;
-  busy: boolean;
-}) {
-  const [screen, setScreen] = useState<
-    "dashboard" | "ehr" | "consultation" | "wellbeing"
-  >("dashboard");
-  const [topic, setTopic] = useState({ title: "", body: "" });
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
 
-  const topics = [
-    { icon: "🥗", title: "Food and nutrition", body: "Explore a variety of foods and regular meals that support growth.", color: "#FBE6D3" },
-    { icon: "🌿", title: "Healthy movement", body: "Find enjoyable activities and move at your own pace.", color: "#DCEEE0" },
-    { icon: "🌙", title: "Better sleep", body: "Build a comfortable bedtime routine and allow enough time for rest.", color: "#E9E2FB" },
-    { icon: "💚", title: "My wellbeing", body: "Talk with a trusted adult or healthcare professional when you need support.", color: "#E0EDFB" },
-  ];
-
-  function backToDashboard() {
-    setScreen("dashboard");
-  }
-
-  if (screen === "ehr") {
+  if (error) {
     return (
-      <section>
-        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
-        <PatientEHR patient={patient} />
-      </section>
+      <p>
+        Unable to load patient demographics.
+        Sign in again or contact support.
+      </p>
     );
   }
 
-  if (screen === "consultation") {
-    return (
-      <section>
-        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
-        <h1>Doctor Consultation</h1>
-        <div style={{ ...panel, overflowWrap: "anywhere" }}>
-          <h2>Virtual GP consultation</h2>
-          <h2>R250</h2>
-          <p><strong>Patient:</strong> {patient.full_name}</p>
-          <p><strong>Age:</strong> {patient.age}</p>
-          <p><strong>Gender:</strong> {patient.gender}</p>
-          <p><strong>Consultation type:</strong> Online</p>
-          <p role="status">Online booking is not yet connected. Consultation consent will be handled during the clinical booking process. No booking or payment has been made.</p>
-        </div>
-      </section>
-    );
+  if (records === null) {
+    return <p>Loading patient record...</p>;
   }
 
-  if (screen === "wellbeing") {
+  const adults = records.filter(
+    (p) =>
+      Number(p.age) >= 18 &&
+      !p.guardian_name
+  );
+
+  if (adults.length !== 1) {
     return (
-      <section>
-        <button type="button" style={secondary} onClick={backToDashboard}>← Back to dashboard</button>
-        <div style={panel}>
-          <h2>{topic.title}</h2>
-          <p>{topic.body}</p>
-        </div>
-      </section>
+      <p>
+        Unable to identify a unique adult patient record.
+        Sign in with the correct account or contact
+        support.
+      </p>
     );
   }
 
   return (
-    <section>
-      <small>FEEL GOOD. LIVE WELL.</small>
-      <h1>Welcome, {patient.full_name.trim().split(/\s+/)[0]}</h1>
-      <p>Your health and wellbeing dashboard</p>
-      <div style={{ background: "#175C47", color: "#ffffff", padding: 22, borderRadius: 20, marginBottom: 20 }}>
-        <div aria-hidden="true" style={{ fontSize: 36 }}>🩺</div>
-        <h2>Doctor Consultation</h2>
-        <p>Connect with a qualified healthcare professional.</p>
-        <h2>R250</h2>
-        <button type="button" style={{ ...secondary, background: "#ffffff", marginBottom: 0 }} disabled={busy} onClick={() => setScreen("consultation")}>
-          Book a Doctor Consultation
-        </button>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, marginBottom: 20 }}>
-        {topics.map((item) => (
-          <button key={item.title} type="button" disabled={busy} onClick={() => { setTopic(item); setScreen("wellbeing"); }} style={{ background: item.color, border: 0, borderRadius: 16, padding: 14, minHeight: 115, textAlign: "left", color: "#173e36", cursor: "pointer", fontSize: 15, overflowWrap: "anywhere", fontFamily: "inherit" }}>
-            <div aria-hidden="true" style={{ fontSize: 30 }}>{item.icon}</div>
-            <strong>{item.title}</strong>
-          </button>
-        ))}
-      </div>
-      <button type="button" style={secondary} disabled={busy} onClick={() => setScreen("ehr")}>My Patient Profile / EHR</button>
-      <button type="button" style={secondary} disabled={busy} onClick={onBack}>Switch patient</button>
-      <button type="button" style={secondary} disabled={busy} onClick={onWithdraw}>{busy ? "Please wait…" : "Withdraw caregiver access"}</button>
-    </section>
+    <PatientDashboard
+      key={adults[0].id}
+      patient={adults[0]}
+      client={client}
+    />
   );
 }
 
-function TeenRegistration({ client }: { client: SupabaseClient }) {
-  const [records, setRecords] = useState<PatientRecord[] | null>(null);
-  const [selected, setSelected] = useState<PatientRecord | null>(null);
+
+// TEEN REGISTRATION AND DASHBOARD
+
+function TeenRegistration({
+  client,
+}: {
+  client: SupabaseClient;
+}) {
+  const [records, setRecords] =
+    useState<PatientRecord[] | null>(null);
+
+  const [selected, setSelected] =
+    useState<PatientRecord | null>(null);
+
   const [first, setFirst] = useState("");
   const [surname, setSurname] = useState("");
-  const [dob,setDob] = useState("");
-  const [gender,setGender] = useState("");
-  const [country,setCountry] = useState("South Africa");
-  const [dial,setDial] = useState("+27");
-  const [mobile,setMobile] = useState("");
-  const [address,setAddress] = useState("");
-  const [guardian,setGuardian] = useState("");
-  const [relationship,setRelationship] = useState("");
-  const [consent,setConsent] = useState(false);
-  const [busy,setBusy] = useState(false);
-  const [message,setMessage] = useState("");
-  const [failed,setFailed] = useState(false);
-  const [reload,setReload] = useState(0);
+  const [dob, setDob] = useState("");
+  const [gender, setGender] = useState("");
+  const [country, setCountry] = useState("South Africa");
+  const [dial, setDial] = useState("+27");
+  const [mobile, setMobile] = useState("");
+  const [address, setAddress] = useState("");
+  const [guardian, setGuardian] = useState("");
+  const [relationship, setRelationship] = useState("");
+
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+
   const years = dob ? age(dob) : NaN;
+
   useEffect(() => {
     let cancelled = false;
+
     setFailed(false);
+
     void (async () => {
       try {
-        const { data,error } = await client.rpc("calgpt_patient_demographics_v1");
-        if (error || !Array.isArray(data?.profiles)) throw new Error("Load failed");
-        if (!cancelled) setRecords(data.profiles);
-      } catch { if (!cancelled) {setFailed(true);setRecords(null);} }
-    })();
-    return () => {cancelled=true;};
-  },[client,reload]);
+        const { data, error } = await client.rpc(
+          "calgpt_patient_demographics_v1"
+        );
 
-  async function register(e: FormEvent<HTMLFormElement>) {
+        if (
+          error ||
+          !Array.isArray(data?.profiles)
+        ) {
+          throw new Error("Load failed");
+        }
+
+        if (!cancelled) {
+          setRecords(data.profiles);
+        }
+      } catch {
+        if (!cancelled) {
+          setFailed(true);
+          setRecords(null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [client, reload]);
+
+  async function register(
+    e: FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
-    if (busy || !consent || !Number.isFinite(years) || years<12 || years>17) return;
-    setBusy(true);setMessage("");
+
+    if (
+      busy ||
+      !consent ||
+      !Number.isFinite(years) ||
+      years < 12 ||
+      years > 17
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
     try {
-      const {data,error} = await client.rpc("calgpt_register_dependent_v1",{
-        p_name: `${first.trim()} ${surname.trim()}`.trim(),p_dob:dob,p_gender:gender,
-        p_country:country,p_dial_code:dial,p_mobile:mobile,p_address:address,
-        p_guardian_name:guardian,p_relationship:relationship,p_consent:consent,
-        p_consent_version:"dependent-registration-v1"
-      });
-      if (error || data?.state!=="registered" || !Array.isArray(data.profiles) || data.profiles.length!==1) throw new Error("Register failed");
-      const p=data.profiles[0] as PatientRecord;
-      setRecords(prev=>[...(prev||[]).filter(r=>r.id!==p.id),p]);setSelected(p);
-      setFirst("");setSurname("");setDob("");setGender("");setConsent(false);
-      setMessage("Patient registered successfully.");
-    } catch {setMessage("Unable to complete patient registration. Check the required details and contact support if the error continues.");}
-    finally {setBusy(false);}
+      const { data, error } = await client.rpc(
+        "calgpt_register_dependent_v1",
+        {
+          p_name:
+            `${first.trim()} ${surname.trim()}`.trim(),
+
+          p_dob: dob,
+          p_gender: gender,
+          p_country: country,
+          p_dial_code: dial,
+          p_mobile: mobile,
+          p_address: address,
+          p_guardian_name: guardian,
+          p_relationship: relationship,
+          p_consent: consent,
+          p_consent_version:
+            "dependent-registration-v1",
+        }
+      );
+
+      if (
+        error ||
+        data?.state !== "registered" ||
+        !Array.isArray(data.profiles) ||
+        data.profiles.length !== 1
+      ) {
+        throw new Error("Register failed");
+      }
+
+      const p =
+        data.profiles[0] as PatientRecord;
+
+      setRecords((prev) => [
+        ...(prev || []).filter(
+          (r) => r.id !== p.id
+        ),
+        p,
+      ]);
+
+      setSelected(p);
+
+      setFirst("");
+      setSurname("");
+      setDob("");
+      setGender("");
+      setConsent(false);
+
+      setMessage(
+        "Patient registered successfully."
+      );
+    } catch {
+      setMessage(
+        "Unable to complete patient registration. Check the required details and contact support if the error continues."
+      );
+    } finally {
+      setBusy(false);
+    }
   }
+
   async function revoke(p: PatientRecord) {
-    if (busy || !window.confirm("Withdraw caregiver access to this patient profile? The patient record will be retained.")) return;
-    setBusy(true);setMessage("");
+    if (
+      busy ||
+      !window.confirm(
+        "Withdraw caregiver access to this patient profile? The patient record will be retained."
+      )
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setMessage("");
+
     try {
-      const {data,error}=await client.rpc("calgpt_revoke_dependent_access_v1",{p_id:p.id});
-      if (error || data!==true) throw new Error("Failed");
-      setRecords(prev=>(prev||[]).filter(r=>r.id!==p.id));setSelected(null);
-      setMessage("Caregiver access withdrawn.");
-    } catch {setMessage("Unable to withdraw access. Contact support.");}
-    finally {setBusy(false);}
+      const { data, error } =
+        await client.rpc(
+          "calgpt_revoke_dependent_access_v1",
+          {
+            p_id: p.id,
+          }
+        );
+
+      if (error || data !== true) {
+        throw new Error("Failed");
+      }
+
+      setRecords((prev) =>
+        (prev || []).filter(
+          (r) => r.id !== p.id
+        )
+      );
+
+      setSelected(null);
+
+      setMessage(
+        "Caregiver access withdrawn."
+      );
+    } catch {
+      setMessage(
+        "Unable to withdraw access. Contact support."
+      );
+    } finally {
+      setBusy(false);
+    }
   }
-  if (selected) return (
+
+  // OPEN THE EXISTING FUNCTIONAL DASHBOARD
+
+  if (selected) {
+    return (
+      <section>
+        {message && (
+          <p role="status" aria-live="polite">
+            {message}
+          </p>
+        )}
+
+        <PatientDashboard
+          key={selected.id}
+          patient={selected}
+          client={client}
+          busy={busy}
+          onBack={() => {
+            setSelected(null);
+            setMessage("");
+          }}
+          onWithdraw={() => {
+            void revoke(selected);
+          }}
+        />
+      </section>
+    );
+  }
+
+  if (failed) {
+    return (
+      <section>
+        <p>
+          Unable to load patient records.
+          Confirm patient registration SQL is installed.
+        </p>
+
+        <button
+          type="button"
+          style={secondary}
+          onClick={() => setReload((n) => n + 1)}
+        >
+          Retry
+        </button>
+      </section>
+    );
+  }
+
+  if (records === null) {
+    return <p>Loading patients...</p>;
+  }
+
+  return (
     <section>
-      {message && <p role="status" aria-live="polite">{message}</p>}
-      <PatientDashboard
-        key={selected.id}
-        patient={selected}
-        busy={busy}
-        onBack={() => { setSelected(null); setMessage(""); }}
-        onWithdraw={() => { void revoke(selected); }}
-      />
+      <h2>My patients</h2>
+
+      {records.length === 0 && (
+        <p>No patients registered yet.</p>
+      )}
+
+      {records.map((p) => (
+        <div
+          key={p.id}
+          style={{
+            ...panel,
+            marginBottom: 12,
+          }}
+        >
+          <strong>{p.full_name}</strong>
+
+          <p>{p.age} years</p>
+
+          <button
+            type="button"
+            style={button}
+            onClick={() => {
+              setSelected(p);
+              setMessage("");
+            }}
+          >
+            Open CalGPT dashboard
+          </button>
+        </div>
+      ))}
+
+      <h2>Register a teen patient (12–17)</h2>
+
+      <form onSubmit={register}>
+        <label style={label}>
+          First name
+
+          <input
+            style={field}
+            required
+            maxLength={100}
+            value={first}
+            onChange={(e) =>
+              setFirst(e.target.value)
+            }
+          />
+        </label>
+
+        <label style={label}>
+          Surname
+
+          <input
+            style={field}
+            required
+            maxLength={100}
+            value={surname}
+            onChange={(e) =>
+              setSurname(e.target.value)
+            }
+          />
+        </label>
+
+        <label style={label}>
+          Date of birth
+
+          <input
+            style={field}
+            type="date"
+            required
+            value={dob}
+            onChange={(e) =>
+              setDob(e.target.value)
+            }
+          />
+        </label>
+
+        {Number.isFinite(years) && (
+          <p>
+            Age: {years} years
+
+            {years < 12 || years > 17
+              ? " — teen registration is for ages 12–17"
+              : ""}
+          </p>
+        )}
+
+        <label style={label}>
+          Gender
+
+          <select
+            style={field}
+            required
+            value={gender}
+            onChange={(e) =>
+              setGender(e.target.value)
+            }
+          >
+            <option value="">
+              Select gender
+            </option>
+
+            {[
+              "Male",
+              "Female",
+              "Other",
+              "Prefer not to say",
+            ].map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        </label>
+
+        <label style={label}>
+          Country
+
+          <input
+            style={field}
+            required
+            maxLength={100}
+            value={country}
+            onChange={(e) =>
+              setCountry(e.target.value)
+            }
+          />
+        </label>
+
+        <label style={label}>
+          Address (optional)
+
+          <input
+            style={field}
+            maxLength={500}
+            value={address}
+            onChange={(e) =>
+              setAddress(e.target.value)
+            }
+          />
+        </label>
+
+        <label style={label}>
+          Caregiver full name
+
+          <input
+            style={field}
+            required
+            minLength={2}
+            maxLength={200}
+            value={guardian}
+            onChange={(e) =>
+              setGuardian(e.target.value)
+            }
+          />
+        </label>
+
+        <label style={label}>
+          Relationship
+
+          <select
+            style={field}
+            required
+            value={relationship}
+            onChange={(e) =>
+              setRelationship(e.target.value)
+            }
+          >
+            <option value="">
+              Select relationship
+            </option>
+
+            {[
+              "Mother",
+              "Father",
+              "Legal guardian",
+              "Other legally authorised caregiver",
+            ].map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </select>
+        </label>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "90px 1fr",
+            gap: 10,
+          }}
+        >
+          <label style={label}>
+            Dial code
+
+            <input
+              style={field}
+              required
+              maxLength={6}
+              value={dial}
+              onChange={(e) =>
+                setDial(e.target.value)
+              }
+            />
+          </label>
+
+          <label style={label}>
+            Caregiver mobile
+
+            <input
+              style={field}
+              type="tel"
+              required
+              minLength={5}
+              maxLength={30}
+              value={mobile}
+              onChange={(e) =>
+                setMobile(e.target.value)
+              }
+            />
+          </label>
+        </div>
+
+        <p>
+          These details create a patient demographic record
+          linked to your caregiver account. They do not
+          authorise treatment or access to confidential
+          clinical records. You can withdraw caregiver
+          access; contact CalGPT for data access or
+          correction requests.
+        </p>
+
+        <label
+          style={{
+            display: "flex",
+            gap: 9,
+            alignItems: "flex-start",
+          }}
+        >
+          <input
+            type="checkbox"
+            required
+            checked={consent}
+            onChange={(e) =>
+              setConsent(e.target.checked)
+            }
+          />
+
+          I confirm that I have lawful authority to consent
+          to the processing of this teen's information for
+          patient registration, and I consent to this
+          registration.
+        </label>
+
+        <button
+          type="submit"
+          style={button}
+          disabled={
+            busy ||
+            !consent ||
+            !Number.isFinite(years) ||
+            years < 12 ||
+            years > 17
+          }
+        >
+          {busy
+            ? "Registering..."
+            : "Register patient and open dashboard"}
+        </button>
+      </form>
+
+      {message && (
+        <p role="status" aria-live="polite">
+          {message}
+        </p>
+      )}
     </section>
   );
-  if(failed) return <section><p>Unable to load patient records. Confirm patient registration SQL is installed.</p><button type="button" style={secondary} onClick={()=>setReload(n=>n+1)}>Retry</button></section>;
-  if(records===null) return <p>Loading patients…</p>;
-  return <section>
-    <h2>My patients</h2>
-    {records.length===0 && <p>No patients registered yet.</p>}
-    {records.map(p=><div key={p.id} style={{...panel,marginBottom:12}}><strong>{p.full_name}</strong><p>{p.age} years</p><button type="button" style={button} onClick={()=>{setSelected(p);setMessage("");}}>Open CalGPT dashboard</button></div>)}
-    <h2>Register a teen patient (12–17)</h2>
-    <form onSubmit={register}>
-      <label style={label}>First name<input style={field} required maxLength={100} value={first} onChange={e=>setFirst(e.target.value)}/></label>
-      <label style={label}>Surname<input style={field} required maxLength={100} value={surname} onChange={e=>setSurname(e.target.value)}/></label>
-      <label style={label}>Date of birth<input style={field} type="date" required value={dob} onChange={e=>setDob(e.target.value)}/></label>
-      {Number.isFinite(years)&&<p>Age: {years} years{years<12||years>17?" — teen registration is for ages 12–17":""}</p>}
-      <label style={label}>Gender<select style={field} required value={gender} onChange={e=>setGender(e.target.value)}><option value="">Select gender</option>{["Male","Female","Other","Prefer not to say"].map(g=><option key={g}>{g}</option>)}</select></label>
-      <label style={label}>Country<input style={field} required maxLength={100} value={country} onChange={e=>setCountry(e.target.value)}/></label>
-      <label style={label}>Address (optional)<input style={field} maxLength={500} value={address} onChange={e=>setAddress(e.target.value)}/></label>
-      <label style={label}>Caregiver full name<input style={field} required minLength={2} maxLength={200} value={guardian} onChange={e=>setGuardian(e.target.value)}/></label>
-      <label style={label}>Relationship<select style={field} required value={relationship} onChange={e=>setRelationship(e.target.value)}><option value="">Select relationship</option>{["Mother","Father","Legal guardian","Other legally authorised caregiver"].map(r=><option key={r}>{r}</option>)}</select></label>
-      <div style={{display:"grid",gridTemplateColumns:"90px 1fr",gap:10}}><label style={label}>Dial code<input style={field} required maxLength={6} value={dial} onChange={e=>setDial(e.target.value)}/></label><label style={label}>Caregiver mobile<input style={field} type="tel" required minLength={5} maxLength={30} value={mobile} onChange={e=>setMobile(e.target.value)}/></label></div>
-      <p>These details create a patient demographic record linked to your caregiver account. They do not authorise treatment or access to confidential clinical records. You can withdraw caregiver access; contact CalGPT for data access or correction requests.</p>
-      <label style={{display:"flex",gap:9,alignItems:"flex-start"}}><input type="checkbox" required checked={consent} onChange={e=>setConsent(e.target.checked)}/>I confirm that I have lawful authority to consent to the processing of this teen's information for patient registration, and I consent to this registration.</label>
-      <button type="submit" style={button} disabled={busy||!consent||!Number.isFinite(years)||years<12||years>17}>{busy?"Registering…":"Register patient and open dashboard"}</button>
-    </form>
-    {message && <p role="status" aria-live="polite">{message}</p>}
-  </section>;
 }
