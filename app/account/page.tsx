@@ -26,10 +26,24 @@ type Access = {
     | "pilot_enrol"
     | "pilot_unavailable"
     | "support_required";
-
   full_name?: string;
   existing_profile?: boolean;
   dob?: string;
+};
+
+type PatientRecord = {
+  id: string;
+  full_name: string;
+  dob: string;
+  age: number;
+  gender: string;
+  country: string;
+  dial_code: string;
+  mobile: string;
+  address: string | null;
+  guardian_name: string | null;
+  relationship: string | null;
+  guardian_email: string | null;
 };
 
 const field: CSSProperties = {
@@ -76,6 +90,112 @@ const panel: CSSProperties = {
 const privacyNotice =
   "We use your email and account registration details to manage your CalGPT account. Registration does not authorise a medical consultation, prescription, payment or sharing with a clinician.";
 
+
+// COUNTRY AND INTERNATIONAL DIAL CODE DROPDOWNS
+
+const COUNTRIES = [
+  { name: "South Africa", dial: "+27" },
+  { name: "Botswana", dial: "+267" },
+  { name: "Namibia", dial: "+264" },
+  { name: "Zimbabwe", dial: "+263" },
+  { name: "Zambia", dial: "+260" },
+  { name: "Mozambique", dial: "+258" },
+  { name: "Lesotho", dial: "+266" },
+  { name: "Eswatini", dial: "+268" },
+  { name: "Malawi", dial: "+265" },
+  { name: "Kenya", dial: "+254" },
+  { name: "Ghana", dial: "+233" },
+  { name: "Nigeria", dial: "+234" },
+  { name: "United Kingdom", dial: "+44" },
+  { name: "Ireland", dial: "+353" },
+  { name: "United States", dial: "+1" },
+  { name: "Canada", dial: "+1" },
+  { name: "Australia", dial: "+61" },
+  { name: "New Zealand", dial: "+64" },
+  { name: "India", dial: "+91" },
+  { name: "United Arab Emirates", dial: "+971" },
+  { name: "Saudi Arabia", dial: "+966" },
+];
+
+function CountryDropdown({
+  country,
+  setCountry,
+  setDial,
+}: {
+  country: string;
+  setCountry: (value: string) => void;
+  setDial: (value: string) => void;
+}) {
+  return (
+    <label style={label}>
+      Country
+
+      <select
+        style={field}
+        required
+        value={country}
+        onChange={(e) => {
+          const selected = COUNTRIES.find(
+            (c) => c.name === e.target.value
+          );
+
+          setCountry(e.target.value);
+          setDial(selected?.dial || "");
+        }}
+      >
+        <option value="">
+          Select country
+        </option>
+
+        {COUNTRIES.map((c) => (
+          <option
+            key={c.name}
+            value={c.name}
+          >
+            {c.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function DialCodeDropdown({
+  dial,
+  setDial,
+}: {
+  dial: string;
+  setDial: (value: string) => void;
+}) {
+  return (
+    <label style={label}>
+      Dial code
+
+      <select
+        style={field}
+        required
+        value={dial}
+        onChange={(e) => setDial(e.target.value)}
+      >
+        <option value="">
+          Select dial code
+        </option>
+
+        {Array.from(
+          new Set(COUNTRIES.map((c) => c.dial))
+        ).map((code) => (
+          <option key={code} value={code}>
+            {code}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+
+// AGE CALCULATION
+
 function age(dob: string) {
   const [y, m, d] = dob.split("-").map(Number);
 
@@ -98,6 +218,9 @@ function age(dob: string) {
     )
   );
 }
+
+
+// MAIN ACCOUNT PAGE
 
 export default function AccountPage() {
   const [client, setClient] =
@@ -190,13 +313,16 @@ export default function AccountPage() {
       return;
     }
 
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(
+      window.location.search
+    );
 
     const hash = new URLSearchParams(
       window.location.hash.slice(1)
     );
 
-    const guardian = params.get("kind") === "guardian";
+    const guardian =
+      params.get("kind") === "guardian";
 
     const reset =
       params.get("mode") === "reset" ||
@@ -224,28 +350,34 @@ export default function AccountPage() {
 
     setClient(sb);
 
-    const { data: listener } = sb.auth.onAuthStateChange(
-      (event, session) => {
+    const { data: listener } =
+      sb.auth.onAuthStateChange((event, session) => {
         if (cancelled) return;
 
-        if (event === "PASSWORD_RECOVERY" && session) {
+        if (
+          event === "PASSWORD_RECOVERY" &&
+          session
+        ) {
           recoveryEvent = true;
           setRecoveryReady(true);
           setMode("reset");
           setAccess(null);
         }
-      }
-    );
+      });
 
     void (async () => {
       try {
-        const { data, error } = await sb.auth.getSession();
+        const { data, error } =
+          await sb.auth.getSession();
 
         if (cancelled) return;
 
         if (error) throw error;
 
-        if (hash.get("error") || params.get("error")) {
+        if (
+          hash.get("error") ||
+          params.get("error")
+        ) {
           setMessage(
             "This email link is invalid or expired. Request a fresh link."
           );
@@ -256,8 +388,10 @@ export default function AccountPage() {
           setRecoveryReady(
             Boolean(
               data.session &&
-                (recoveryEvent ||
-                  hash.get("type") === "recovery")
+              (
+                recoveryEvent ||
+                hash.get("type") === "recovery"
+              )
             )
           );
 
@@ -290,9 +424,7 @@ export default function AccountPage() {
           );
         }
       } finally {
-        if (!cancelled) {
-          setBusy(false);
-        }
+        if (!cancelled) setBusy(false);
       }
     })();
 
@@ -328,8 +460,10 @@ export default function AccountPage() {
       !client ||
       busy ||
       mode === "reset" ||
-      (mode === "signup" &&
-        (kind === "teen" || !authAck))
+      (
+        mode === "signup" &&
+        (kind === "teen" || !authAck)
+      )
     ) {
       return;
     }
@@ -339,13 +473,14 @@ export default function AccountPage() {
 
     try {
       if (mode === "signup") {
-        const { data, error } = await client.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            emailRedirectTo: confirmationUrl(),
-          },
-        });
+        const { data, error } =
+          await client.auth.signUp({
+            email: email.trim(),
+            password,
+            options: {
+              emailRedirectTo: confirmationUrl(),
+            },
+          });
 
         if (error) throw error;
 
@@ -377,6 +512,7 @@ export default function AccountPage() {
           "Signed in, but account status is unavailable. Select Retry account status."
         );
       }
+
     } catch (error) {
       setMessage(authMessage(error));
     } finally {
@@ -398,13 +534,14 @@ export default function AccountPage() {
     setMessage("");
 
     try {
-      const { error } = await client.auth.resend({
-        type: "signup",
-        email: email.trim(),
-        options: {
-          emailRedirectTo: confirmationUrl(),
-        },
-      });
+      const { error } =
+        await client.auth.resend({
+          type: "signup",
+          email: email.trim(),
+          options: {
+            emailRedirectTo: confirmationUrl(),
+          },
+        });
 
       if (error) throw error;
 
@@ -461,9 +598,7 @@ export default function AccountPage() {
       busy ||
       !recoveryReady ||
       password.length < 8
-    ) {
-      return;
-    }
+    ) return;
 
     setBusy(true);
     setMessage("");
@@ -490,6 +625,7 @@ export default function AccountPage() {
       setMessage(
         "Password updated. Sign in with your new password. Choose caregiver sign-in if applicable."
       );
+
     } catch (error) {
       setMessage(authMessage(error));
     } finally {
@@ -542,6 +678,7 @@ export default function AccountPage() {
         if (result.error) throw result.error;
 
         await refresh();
+
       } else if (
         access.state === "register" &&
         kind !== "teen"
@@ -570,6 +707,7 @@ export default function AccountPage() {
       setGender("");
       setMobile("");
       setAck(false);
+
     } catch {
       setMessage(
         "Unable to complete registration. Confirm your details and email."
@@ -586,6 +724,7 @@ export default function AccountPage() {
       await client?.auth.signOut({
         scope: "local",
       });
+
     } finally {
       setAccess(null);
       setSignedIn(false);
@@ -674,6 +813,7 @@ export default function AccountPage() {
         </div>
 
         <section style={panel}>
+
           {mode === "reset" ? (
             <>
               <h1>Reset password</h1>
@@ -741,6 +881,7 @@ export default function AccountPage() {
                 </button>
               )}
             </>
+
           ) : showTeen ? (
             <>
               <h1>Teen wellbeing</h1>
@@ -758,8 +899,8 @@ export default function AccountPage() {
               </ul>
 
               <p>
-                Ask your parent or legal guardian to start
-                the registration request.
+                Ask your parent or legal guardian
+                to start the registration request.
               </p>
 
               {!access ? (
@@ -788,6 +929,7 @@ export default function AccountPage() {
                 Back
               </button>
             </>
+
           ) : !access ? (
             <>
               <h1>
@@ -812,6 +954,7 @@ export default function AccountPage() {
                         setKind(
                           e.target.value as typeof kind
                         );
+
                         setAuthAck(false);
                       }}
                     >
@@ -894,8 +1037,7 @@ export default function AccountPage() {
                   </button>
                 </>
               ) : (
-                (mode === "login" ||
-                  kind !== "teen") && (
+                (mode === "login" || kind !== "teen") && (
                   <form onSubmit={authenticate}>
                     <label style={label}>
                       Email
@@ -965,9 +1107,7 @@ export default function AccountPage() {
                             required
                             checked={authAck}
                             onChange={(e) =>
-                              setAuthAck(
-                                e.target.checked
-                              )
+                              setAuthAck(e.target.checked)
                             }
                           />
 
@@ -983,8 +1123,7 @@ export default function AccountPage() {
                       disabled={
                         busy ||
                         !client ||
-                        (mode === "signup" &&
-                          !authAck)
+                        (mode === "signup" && !authAck)
                       }
                     >
                       {busy
@@ -1046,6 +1185,7 @@ export default function AccountPage() {
                 Teen wellbeing
               </button>
             </>
+
           ) : registering ? (
             <>
               <h1>
@@ -1069,6 +1209,7 @@ export default function AccountPage() {
                       setKind(
                         e.target.value as typeof kind
                       );
+
                       setAck(false);
                     }}
                   >
@@ -1096,7 +1237,7 @@ export default function AccountPage() {
                       pilotEnrol ||
                       Boolean(
                         access.existing_profile &&
-                          access.dob
+                        access.dob
                       )
                     }
                     onChange={(e) =>
@@ -1133,7 +1274,7 @@ export default function AccountPage() {
                         }
                       >
                         <option value="">
-                          Select
+                          Select gender
                         </option>
 
                         {[
@@ -1149,32 +1290,16 @@ export default function AccountPage() {
                       </select>
                     </label>
 
-                    <label style={label}>
-                      Country
+                    <CountryDropdown
+                      country={country}
+                      setCountry={setCountry}
+                      setDial={setDial}
+                    />
 
-                      <input
-                        style={field}
-                        required
-                        value={country}
-                        onChange={(e) =>
-                          setCountry(e.target.value)
-                        }
-                      />
-                    </label>
-
-                    <label style={label}>
-                      Dial code
-
-                      <input
-                        style={field}
-                        required
-                        maxLength={6}
-                        value={dial}
-                        onChange={(e) =>
-                          setDial(e.target.value)
-                        }
-                      />
-                    </label>
+                    <DialCodeDropdown
+                      dial={dial}
+                      setDial={setDial}
+                    />
 
                     <label style={label}>
                       Mobile number
@@ -1246,6 +1371,7 @@ export default function AccountPage() {
                 </button>
               </form>
             </>
+
           ) : access.state === "pilot_ready" ? (
             <>
               <h1>
@@ -1269,18 +1395,21 @@ export default function AccountPage() {
                 Open GP consultation preview
               </button>
             </>
+
           ) : access.state === "active" ? (
             <>
               {client && (
                 <AdultPatientRecord client={client} />
               )}
             </>
+
           ) : access.state === "guardian_requested" ? (
             <>
               {client && (
                 <TeenRegistration client={client} />
               )}
             </>
+
           ) : access.state === "guardian_required" ? (
             <>
               <h1>Teen registration</h1>
@@ -1298,6 +1427,7 @@ export default function AccountPage() {
                 Teen wellbeing
               </button>
             </>
+
           ) : access.state === "email_required" ? (
             <>
               <h1>Confirm your email</h1>
@@ -1307,6 +1437,7 @@ export default function AccountPage() {
                 in again.
               </p>
             </>
+
           ) : access.state === "pilot_unavailable" ? (
             <>
               <h1>Test profile unavailable</h1>
@@ -1323,6 +1454,7 @@ export default function AccountPage() {
                 Refresh test status
               </button>
             </>
+
           ) : (
             <>
               <h1>Account support required</h1>
@@ -1357,25 +1489,7 @@ export default function AccountPage() {
 }
 
 
-// PATIENT RECORD
-
-type PatientRecord = {
-  id: string;
-  full_name: string;
-  dob: string;
-  age: number;
-  gender: string;
-  country: string;
-  dial_code: string;
-  mobile: string;
-  address: string | null;
-  guardian_name: string | null;
-  relationship: string | null;
-  guardian_email: string | null;
-};
-
-
-// ADULT DASHBOARD
+// ADULT PATIENT DASHBOARD
 
 function AdultPatientRecord({
   client,
@@ -1392,9 +1506,10 @@ function AdultPatientRecord({
 
     void (async () => {
       try {
-        const { data, error } = await client.rpc(
-          "calgpt_patient_demographics_v1"
-        );
+        const { data, error } =
+          await client.rpc(
+            "calgpt_patient_demographics_v1"
+          );
 
         if (
           error ||
@@ -1406,10 +1521,9 @@ function AdultPatientRecord({
         if (!cancelled) {
           setRecords(data.profiles);
         }
+
       } catch {
-        if (!cancelled) {
-          setError(true);
-        }
+        if (!cancelled) setError(true);
       }
     })();
 
@@ -1441,8 +1555,7 @@ function AdultPatientRecord({
     return (
       <p>
         Unable to identify a unique adult patient record.
-        Sign in with the correct account or contact
-        support.
+        Sign in with the correct account or contact support.
       </p>
     );
   }
@@ -1457,7 +1570,7 @@ function AdultPatientRecord({
 }
 
 
-// TEEN REGISTRATION AND DASHBOARD
+// TEEN PATIENT REGISTRATION
 
 function TeenRegistration({
   client,
@@ -1474,7 +1587,10 @@ function TeenRegistration({
   const [surname, setSurname] = useState("");
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState("");
-  const [country, setCountry] = useState("South Africa");
+
+  const [country, setCountry] =
+    useState("South Africa");
+
   const [dial, setDial] = useState("+27");
   const [mobile, setMobile] = useState("");
   const [address, setAddress] = useState("");
@@ -1496,9 +1612,10 @@ function TeenRegistration({
 
     void (async () => {
       try {
-        const { data, error } = await client.rpc(
-          "calgpt_patient_demographics_v1"
-        );
+        const { data, error } =
+          await client.rpc(
+            "calgpt_patient_demographics_v1"
+          );
 
         if (
           error ||
@@ -1510,6 +1627,7 @@ function TeenRegistration({
         if (!cancelled) {
           setRecords(data.profiles);
         }
+
       } catch {
         if (!cancelled) {
           setFailed(true);
@@ -1542,25 +1660,26 @@ function TeenRegistration({
     setMessage("");
 
     try {
-      const { data, error } = await client.rpc(
-        "calgpt_register_dependent_v1",
-        {
-          p_name:
-            `${first.trim()} ${surname.trim()}`.trim(),
+      const { data, error } =
+        await client.rpc(
+          "calgpt_register_dependent_v1",
+          {
+            p_name:
+              `${first.trim()} ${surname.trim()}`.trim(),
 
-          p_dob: dob,
-          p_gender: gender,
-          p_country: country,
-          p_dial_code: dial,
-          p_mobile: mobile,
-          p_address: address,
-          p_guardian_name: guardian,
-          p_relationship: relationship,
-          p_consent: consent,
-          p_consent_version:
-            "dependent-registration-v1",
-        }
-      );
+            p_dob: dob,
+            p_gender: gender,
+            p_country: country,
+            p_dial_code: dial,
+            p_mobile: mobile,
+            p_address: address,
+            p_guardian_name: guardian,
+            p_relationship: relationship,
+            p_consent: consent,
+            p_consent_version:
+              "dependent-registration-v1",
+          }
+        );
 
       if (
         error ||
@@ -1592,6 +1711,7 @@ function TeenRegistration({
       setMessage(
         "Patient registered successfully."
       );
+
     } catch {
       setMessage(
         "Unable to complete patient registration. Check the required details and contact support if the error continues."
@@ -1638,6 +1758,7 @@ function TeenRegistration({
       setMessage(
         "Caregiver access withdrawn."
       );
+
     } catch {
       setMessage(
         "Unable to withdraw access. Contact support."
@@ -1647,7 +1768,7 @@ function TeenRegistration({
     }
   }
 
-  // OPEN THE EXISTING FUNCTIONAL DASHBOARD
+  // OPEN REGISTERED PATIENT DASHBOARD
 
   if (selected) {
     return (
@@ -1686,7 +1807,9 @@ function TeenRegistration({
         <button
           type="button"
           style={secondary}
-          onClick={() => setReload((n) => n + 1)}
+          onClick={() =>
+            setReload((n) => n + 1)
+          }
         >
           Retry
         </button>
@@ -1807,24 +1930,18 @@ function TeenRegistration({
               "Other",
               "Prefer not to say",
             ].map((g) => (
-              <option key={g}>{g}</option>
+              <option key={g}>
+                {g}
+              </option>
             ))}
           </select>
         </label>
 
-        <label style={label}>
-          Country
-
-          <input
-            style={field}
-            required
-            maxLength={100}
-            value={country}
-            onChange={(e) =>
-              setCountry(e.target.value)
-            }
-          />
-        </label>
+        <CountryDropdown
+          country={country}
+          setCountry={setCountry}
+          setDial={setDial}
+        />
 
         <label style={label}>
           Address (optional)
@@ -1875,7 +1992,9 @@ function TeenRegistration({
               "Legal guardian",
               "Other legally authorised caregiver",
             ].map((r) => (
-              <option key={r}>{r}</option>
+              <option key={r}>
+                {r}
+              </option>
             ))}
           </select>
         </label>
@@ -1887,19 +2006,10 @@ function TeenRegistration({
             gap: 10,
           }}
         >
-          <label style={label}>
-            Dial code
-
-            <input
-              style={field}
-              required
-              maxLength={6}
-              value={dial}
-              onChange={(e) =>
-                setDial(e.target.value)
-              }
-            />
-          </label>
+          <DialCodeDropdown
+            dial={dial}
+            setDial={setDial}
+          />
 
           <label style={label}>
             Caregiver mobile
