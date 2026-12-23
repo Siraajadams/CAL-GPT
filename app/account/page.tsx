@@ -90,9 +90,6 @@ const panel: CSSProperties = {
 const privacyNotice =
   "We use your email and account registration details to manage your CalGPT account. Registration does not authorise a medical consultation, prescription, payment or sharing with a clinician.";
 
-
-// COUNTRY AND INTERNATIONAL DIAL CODE DROPDOWNS
-
 const COUNTRIES = [
   { name: "South Africa", dial: "+27" },
   { name: "Botswana", dial: "+267" },
@@ -129,7 +126,6 @@ function CountryDropdown({
   return (
     <label style={label}>
       Country
-
       <select
         style={field}
         required
@@ -143,15 +139,10 @@ function CountryDropdown({
           setDial(selected?.dial || "");
         }}
       >
-        <option value="">
-          Select country
-        </option>
+        <option value="">Select country</option>
 
         {COUNTRIES.map((c) => (
-          <option
-            key={c.name}
-            value={c.name}
-          >
+          <option key={c.name} value={c.name}>
             {c.name}
           </option>
         ))}
@@ -170,16 +161,13 @@ function DialCodeDropdown({
   return (
     <label style={label}>
       Dial code
-
       <select
         style={field}
         required
         value={dial}
         onChange={(e) => setDial(e.target.value)}
       >
-        <option value="">
-          Select dial code
-        </option>
+        <option value="">Select dial code</option>
 
         {Array.from(
           new Set(COUNTRIES.map((c) => c.dial))
@@ -192,9 +180,6 @@ function DialCodeDropdown({
     </label>
   );
 }
-
-
-// AGE CALCULATION
 
 function age(dob: string) {
   const [y, m, d] = dob.split("-").map(Number);
@@ -219,7 +204,6 @@ function age(dob: string) {
   );
 }
 
-
 // MAIN ACCOUNT PAGE
 
 export default function AccountPage() {
@@ -230,10 +214,14 @@ export default function AccountPage() {
     useState<Access | null>(null);
 
   const [mode, setMode] =
-    useState<"login" | "signup" | "reset">("login");
+    useState<
+      "login" | "signup" | "reset" | "verify"
+    >("login");
 
   const [kind, setKind] =
-    useState<"adult" | "guardian" | "teen">("adult");
+    useState<
+      "adult" | "guardian" | "teen"
+    >("adult");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -262,12 +250,82 @@ export default function AccountPage() {
     setAck(false);
   }
 
+  // EMAIL CONFIRMATION URL
+
   function confirmationUrl() {
-    return (
-      "https://cal-gpt.com/account?mode=login&kind=" +
-      (kind === "guardian" ? "guardian" : "adult")
+    const url = new URL(
+      "/account",
+      window.location.origin
+    );
+
+    url.searchParams.set("mode", "login");
+
+    url.searchParams.set(
+      "kind",
+      kind === "guardian" ? "guardian" : "adult"
+    );
+
+    return url.toString();
+  }
+
+  // SHOW CONFIRMATION SCREEN AFTER REGISTRATION
+
+  function setVerificationScreen() {
+    setMode("verify");
+    setSignedIn(false);
+    setAccess(null);
+    setPassword("");
+    setShowPassword(false);
+
+    const url = new URL(
+      "/account",
+      window.location.origin
+    );
+
+    url.searchParams.set("mode", "verify");
+
+    url.searchParams.set(
+      "kind",
+      kind === "guardian" ? "guardian" : "adult"
+    );
+
+    url.hash = "";
+
+    window.history.replaceState(
+      window.history.state,
+      "",
+      url
     );
   }
+
+  function returnToSignIn() {
+    setMode("login");
+    setPassword("");
+    setShowPassword(false);
+    setMessage("");
+
+    const url = new URL(
+      "/account",
+      window.location.origin
+    );
+
+    url.searchParams.set("mode", "login");
+
+    url.searchParams.set(
+      "kind",
+      kind === "guardian" ? "guardian" : "adult"
+    );
+
+    url.hash = "";
+
+    window.history.replaceState(
+      window.history.state,
+      "",
+      url
+    );
+  }
+
+  // AUTHENTICATION ERROR MESSAGES
 
   function authMessage(error: unknown) {
     const code = (error as { code?: string })?.code;
@@ -305,7 +363,9 @@ export default function AccountPage() {
     let recoveryEvent = false;
 
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    const key =
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
     if (!url || !key) {
       setMessage("Supabase configuration is missing.");
@@ -333,6 +393,8 @@ export default function AccountPage() {
     setMode(
       reset
         ? "reset"
+        : params.get("mode") === "verify"
+        ? "verify"
         : params.get("mode") === "signup" ||
           (guardian && params.get("mode") !== "login")
         ? "signup"
@@ -372,17 +434,22 @@ export default function AccountPage() {
 
         if (cancelled) return;
 
-        if (error) throw error;
-
         if (
           hash.get("error") ||
           params.get("error")
         ) {
+          if (!reset) {
+            setMode("verify");
+          }
+
           setMessage(
             "This email link is invalid or expired. Request a fresh link."
           );
+
           return;
         }
+
+        if (error) throw error;
 
         if (reset || recoveryEvent) {
           setRecoveryReady(
@@ -396,6 +463,7 @@ export default function AccountPage() {
           );
 
           setMode("reset");
+
           return;
         }
 
@@ -417,6 +485,7 @@ export default function AccountPage() {
         }
 
         applyAccess(status.data as Access);
+
       } catch {
         if (!cancelled) {
           setMessage(
@@ -424,7 +493,9 @@ export default function AccountPage() {
           );
         }
       } finally {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) {
+          setBusy(false);
+        }
       }
     })();
 
@@ -451,6 +522,8 @@ export default function AccountPage() {
     applyAccess(result.data as Access);
   }
 
+  // REGISTRATION AND LOGIN
+
   async function authenticate(
     e: FormEvent<HTMLFormElement>
   ) {
@@ -460,6 +533,7 @@ export default function AccountPage() {
       !client ||
       busy ||
       mode === "reset" ||
+      mode === "verify" ||
       (
         mode === "signup" &&
         (kind === "teen" || !authAck)
@@ -484,15 +558,15 @@ export default function AccountPage() {
 
         if (error) throw error;
 
+        // CORRECTED REGISTRATION FLOW
+        // Do not return to login before email verification.
+
         if (!data.session) {
-          setMode("login");
-
-          setMessage(
-            "Check your inbox for the confirmation email. Open the newest link, then continue here. If you already have an account, sign in or reset your password."
-          );
-
+          setVerificationScreen();
+          setAuthAck(false);
           return;
         }
+
       } else {
         const { error } =
           await client.auth.signInWithPassword({
@@ -514,13 +588,23 @@ export default function AccountPage() {
       }
 
     } catch (error) {
+      if (
+        (error as { code?: string })?.code ===
+        "email_not_confirmed"
+      ) {
+        setVerificationScreen();
+      }
+
       setMessage(authMessage(error));
+
     } finally {
       setPassword("");
       setShowPassword(false);
       setBusy(false);
     }
   }
+
+  // RESEND CONFIRMATION EMAIL
 
   async function sendConfirmation() {
     if (!client || busy) return;
@@ -548,12 +632,15 @@ export default function AccountPage() {
       setMessage(
         "If confirmation is still required, a new email will be sent. Use the newest link."
       );
+
     } catch (error) {
       setMessage(authMessage(error));
     } finally {
       setBusy(false);
     }
   }
+
+  // FORGOT PASSWORD
 
   async function requestPasswordReset() {
     if (!client || busy) return;
@@ -581,12 +668,15 @@ export default function AccountPage() {
       setMessage(
         "If the account is eligible, a password reset link will be sent. Open the newest email."
       );
+
     } catch (error) {
       setMessage(authMessage(error));
     } finally {
       setBusy(false);
     }
   }
+
+  // SAVE NEW PASSWORD
 
   async function savePassword(
     e: FormEvent<HTMLFormElement>
@@ -598,7 +688,9 @@ export default function AccountPage() {
       busy ||
       !recoveryReady ||
       password.length < 8
-    ) return;
+    ) {
+      return;
+    }
 
     setBusy(true);
     setMessage("");
@@ -632,6 +724,8 @@ export default function AccountPage() {
       setBusy(false);
     }
   }
+
+  // COMPLETE PATIENT REGISTRATION
 
   async function register(
     e: FormEvent<HTMLFormElement>
@@ -716,6 +810,8 @@ export default function AccountPage() {
       setBusy(false);
     }
   }
+
+  // LOGOUT
 
   async function logout() {
     setBusy(true);
@@ -814,6 +910,8 @@ export default function AccountPage() {
 
         <section style={panel}>
 
+          {/* PASSWORD RESET SCREEN */}
+
           {mode === "reset" ? (
             <>
               <h1>Reset password</h1>
@@ -826,7 +924,9 @@ export default function AccountPage() {
                     <input
                       style={field}
                       type={
-                        showPassword ? "text" : "password"
+                        showPassword
+                          ? "text"
+                          : "password"
                       }
                       required
                       minLength={8}
@@ -882,13 +982,93 @@ export default function AccountPage() {
               )}
             </>
 
+          ) : mode === "verify" &&
+              !signedIn &&
+              !access ? (
+
+            // NEW EMAIL CONFIRMATION SCREEN
+
+            <>
+              <div
+                style={{
+                  fontSize: 42,
+                }}
+                aria-hidden="true"
+              >
+                ✉️
+              </div>
+
+              <h1>Confirm your email address</h1>
+
+              <p>
+                One more step before you can sign in.
+                Check your inbox for the CalGPT confirmation
+                email and open the newest verification link.
+              </p>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendConfirmation();
+                }}
+              >
+                <label style={label}>
+                  Email address
+
+                  <input
+                    style={field}
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setEmail(e.target.value)
+                    }
+                  />
+                </label>
+
+                <p style={{ fontSize: 14 }}>
+                  If you cannot find the email, check
+                  your spam or junk folder, or request
+                  a new link.
+                </p>
+
+                <button
+                  style={button}
+                  type="submit"
+                  disabled={
+                    busy ||
+                    !client ||
+                    !email.trim()
+                  }
+                >
+                  {busy
+                    ? "Please wait..."
+                    : "Resend confirmation email"}
+                </button>
+              </form>
+
+              <button
+                type="button"
+                style={secondary}
+                disabled={busy}
+                onClick={returnToSignIn}
+              >
+                I have confirmed my email — Sign in
+              </button>
+            </>
+
           ) : showTeen ? (
+
+            // TEEN WELLBEING
+
             <>
               <h1>Teen wellbeing</h1>
 
               <p>
-                Explore general wellbeing without entering
-                personal or medical details.
+                Explore general wellbeing without
+                entering personal or medical details.
               </p>
 
               <ul>
@@ -917,8 +1097,8 @@ export default function AccountPage() {
                 </button>
               ) : (
                 <p>
-                  Sign out first to register using the
-                  guardian's own account.
+                  Sign out first to register using
+                  the guardian's own account.
                 </p>
               )}
 
@@ -931,6 +1111,9 @@ export default function AccountPage() {
             </>
 
           ) : !access ? (
+
+            // LOGIN AND ACCOUNT CREATION
+
             <>
               <h1>
                 {mode === "signup"
@@ -1016,8 +1199,8 @@ export default function AccountPage() {
               {signedIn ? (
                 <>
                   <p>
-                    Signed in. Complete account status
-                    retrieval to continue.
+                    Signed in. Complete account
+                    status retrieval to continue.
                   </p>
 
                   <button
@@ -1037,7 +1220,8 @@ export default function AccountPage() {
                   </button>
                 </>
               ) : (
-                (mode === "login" || kind !== "teen") && (
+                (mode === "login" ||
+                  kind !== "teen") && (
                   <form onSubmit={authenticate}>
                     <label style={label}>
                       Email
@@ -1107,12 +1291,15 @@ export default function AccountPage() {
                             required
                             checked={authAck}
                             onChange={(e) =>
-                              setAuthAck(e.target.checked)
+                              setAuthAck(
+                                e.target.checked
+                              )
                             }
                           />
 
-                          I am at least 18 years old and
-                          agree to create my own account.
+                          I am at least 18 years old
+                          and agree to create my
+                          own account.
                         </label>
                       </>
                     )}
@@ -1123,7 +1310,8 @@ export default function AccountPage() {
                       disabled={
                         busy ||
                         !client ||
-                        (mode === "signup" && !authAck)
+                        (mode === "signup" &&
+                          !authAck)
                       }
                     >
                       {busy
@@ -1187,6 +1375,9 @@ export default function AccountPage() {
             </>
 
           ) : registering ? (
+
+            // COMPLETE REGISTRATION
+
             <>
               <h1>
                 {pilotEnrol
@@ -1321,8 +1512,8 @@ export default function AccountPage() {
                 {access.existing_profile &&
                   kind === "adult" && (
                     <p>
-                      Existing health and lifestyle records
-                      will be retained.
+                      Existing health and lifestyle
+                      records will be retained.
                     </p>
                   )}
 
@@ -1335,9 +1526,9 @@ export default function AccountPage() {
                 {kind === "guardian" &&
                   !pilotEnrol && (
                     <p>
-                      Enter your own adult details only.
-                      No child health information is
-                      collected.
+                      Enter your own adult details
+                      only. No child health information
+                      is collected.
                     </p>
                   )}
 
@@ -1373,6 +1564,7 @@ export default function AccountPage() {
             </>
 
           ) : access.state === "pilot_ready" ? (
+
             <>
               <h1>
                 Welcome,{" "}
@@ -1397,13 +1589,21 @@ export default function AccountPage() {
             </>
 
           ) : access.state === "active" ? (
+
+            // EXISTING ADULT DASHBOARD
+
             <>
               {client && (
-                <AdultPatientRecord client={client} />
+                <AdultPatientRecord
+                  client={client}
+                />
               )}
             </>
 
           ) : access.state === "guardian_requested" ? (
+
+            // EXISTING CAREGIVER DASHBOARD
+
             <>
               {client && (
                 <TeenRegistration client={client} />
@@ -1411,13 +1611,14 @@ export default function AccountPage() {
             </>
 
           ) : access.state === "guardian_required" ? (
+
             <>
               <h1>Teen registration</h1>
 
               <p>
-                Ask your parent or legal guardian to
-                initiate registration with their own adult
-                account.
+                Ask your parent or legal guardian
+                to initiate registration with
+                their own adult account.
               </p>
 
               <button
@@ -1429,22 +1630,25 @@ export default function AccountPage() {
             </>
 
           ) : access.state === "email_required" ? (
+
             <>
               <h1>Confirm your email</h1>
 
               <p>
-                Open your email confirmation link and sign
-                in again.
+                Open your email confirmation link
+                and sign in again.
               </p>
             </>
 
           ) : access.state === "pilot_unavailable" ? (
+
             <>
               <h1>Test profile unavailable</h1>
 
               <p>
-                Your existing fictional pilot eligibility
-                is expired, incomplete or restricted.
+                Your existing fictional pilot
+                eligibility is expired, incomplete
+                or restricted.
               </p>
 
               <button
@@ -1456,12 +1660,13 @@ export default function AccountPage() {
             </>
 
           ) : (
+
             <>
               <h1>Account support required</h1>
 
               <p>
-                Existing restricted or conflicting account
-                details have been retained.
+                Existing restricted or conflicting
+                account details have been retained.
               </p>
             </>
           )}
@@ -1487,7 +1692,6 @@ export default function AccountPage() {
     </main>
   );
 }
-
 
 // ADULT PATIENT DASHBOARD
 
@@ -1523,7 +1727,9 @@ function AdultPatientRecord({
         }
 
       } catch {
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+        }
       }
     })();
 
@@ -1554,8 +1760,9 @@ function AdultPatientRecord({
   if (adults.length !== 1) {
     return (
       <p>
-        Unable to identify a unique adult patient record.
-        Sign in with the correct account or contact support.
+        Unable to identify a unique adult patient
+        record. Sign in with the correct account
+        or contact support.
       </p>
     );
   }
@@ -1569,8 +1776,7 @@ function AdultPatientRecord({
   );
 }
 
-
-// TEEN PATIENT REGISTRATION
+// CAREGIVER AND TEEN REGISTRATION
 
 function TeenRegistration({
   client,
@@ -1587,16 +1793,12 @@ function TeenRegistration({
   const [surname, setSurname] = useState("");
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState("");
-
-  const [country, setCountry] =
-    useState("South Africa");
-
+  const [country, setCountry] = useState("South Africa");
   const [dial, setDial] = useState("+27");
   const [mobile, setMobile] = useState("");
   const [address, setAddress] = useState("");
   const [guardian, setGuardian] = useState("");
   const [relationship, setRelationship] = useState("");
-
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -1690,8 +1892,7 @@ function TeenRegistration({
         throw new Error("Register failed");
       }
 
-      const p =
-        data.profiles[0] as PatientRecord;
+      const p = data.profiles[0] as PatientRecord;
 
       setRecords((prev) => [
         ...(prev || []).filter(
@@ -1701,7 +1902,6 @@ function TeenRegistration({
       ]);
 
       setSelected(p);
-
       setFirst("");
       setSurname("");
       setDob("");
@@ -1748,9 +1948,7 @@ function TeenRegistration({
       }
 
       setRecords((prev) =>
-        (prev || []).filter(
-          (r) => r.id !== p.id
-        )
+        (prev || []).filter((r) => r.id !== p.id)
       );
 
       setSelected(null);
@@ -1767,8 +1965,6 @@ function TeenRegistration({
       setBusy(false);
     }
   }
-
-  // OPEN REGISTERED PATIENT DASHBOARD
 
   if (selected) {
     return (
@@ -1801,7 +1997,8 @@ function TeenRegistration({
       <section>
         <p>
           Unable to load patient records.
-          Confirm patient registration SQL is installed.
+          Confirm patient registration SQL
+          is installed.
         </p>
 
         <button
@@ -1930,9 +2127,7 @@ function TeenRegistration({
               "Other",
               "Prefer not to say",
             ].map((g) => (
-              <option key={g}>
-                {g}
-              </option>
+              <option key={g}>{g}</option>
             ))}
           </select>
         </label>
@@ -1992,9 +2187,7 @@ function TeenRegistration({
               "Legal guardian",
               "Other legally authorised caregiver",
             ].map((r) => (
-              <option key={r}>
-                {r}
-              </option>
+              <option key={r}>{r}</option>
             ))}
           </select>
         </label>
@@ -2029,12 +2222,12 @@ function TeenRegistration({
         </div>
 
         <p>
-          These details create a patient demographic record
-          linked to your caregiver account. They do not
-          authorise treatment or access to confidential
-          clinical records. You can withdraw caregiver
-          access; contact CalGPT for data access or
-          correction requests.
+          These details create a patient demographic
+          record linked to your caregiver account.
+          They do not authorise treatment or access
+          to confidential clinical records. You can
+          withdraw caregiver access; contact CalGPT
+          for data access or correction requests.
         </p>
 
         <label
@@ -2053,10 +2246,10 @@ function TeenRegistration({
             }
           />
 
-          I confirm that I have lawful authority to consent
-          to the processing of this teen's information for
-          patient registration, and I consent to this
-          registration.
+          I confirm that I have lawful authority to
+          consent to the processing of this teen's
+          information for patient registration,
+          and I consent to this registration.
         </label>
 
         <button
