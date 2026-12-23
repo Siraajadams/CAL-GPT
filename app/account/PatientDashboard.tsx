@@ -167,13 +167,23 @@ const input: CSSProperties = {
   fontFamily: "inherit",
 };
 
-const dateToday = () =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Africa/Johannesburg",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+function dateToday() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Johannesburg", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const part = (key: string) => parts.find(p => p.type === key)?.value || "";
+  return part("year") + "-" + part("month") + "-" + part("day");
+}
+
+function measurement(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
+function bmiFrom(weight: unknown, height: unknown): number | null {
+  const kg = measurement(weight, 0.1, 500), cm = measurement(height, 50, 300);
+  return kg === null || cm === null ? null : Math.round(kg / (cm / 100) ** 2 * 10) / 10;
+}
 
 const dateText = (d: string) =>
   d.length === 10
@@ -339,6 +349,7 @@ function PatientDashboardForPatient({
   const [day, setDay] = useState(dateToday);
   const [hours, setHours] = useState("");
   const [sleepQuality, setSleepQuality] = useState("");
+  const [sleepEdited, setSleepEdited] = useState(false);
 
   // Water tracker
   const [water, setWater] = useState("");
@@ -353,6 +364,8 @@ function PatientDashboardForPatient({
   // Adult measurements
   const [weight, setWeight] = useState("");
   const [height, setHeight] = useState("");
+  const [lastTracker, setLastTracker] = useState("");
+  const [heightEdited, setHeightEdited] = useState(false);
 
   const [consult, setConsult] = useState<{
     status: string;
@@ -391,7 +404,7 @@ function PatientDashboardForPatient({
     );
 
     if (error || typeof data?.enabled !== "boolean") {
-      throw Error("Could not load patient history.");
+      throw Error("Could not load patient history. Check your connection or sign in again.");
     }
 
     setHistory(data as History);
@@ -415,7 +428,7 @@ function PatientDashboardForPatient({
           typeof data?.enabled !== "boolean"
         ) {
           setError(
-            "Unable to load history. Install the dashboard SQL migration and try again."
+            "Unable to load patient history. Retry; if it persists, check the dashboard RPC in Supabase."
           );
         } else {
           setHistory(data as History);
@@ -454,6 +467,21 @@ function PatientDashboardForPatient({
     return run(async () => {
       if (!diaryReady) throw Error("Enable the health diary before saving.");
       let saveNotice = "Saved successfully.";
+      if (kind !== "meal") {
+        setLastTracker(kind);
+        if (typeof data.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(data.date) || data.date > today)
+          throw Error("Choose a valid date that is not in the future.");
+        if (kind === "sleep" && (!sleepReady || measurement(data.hours, 0, 24) === null))
+          throw Error("Select valid sleep hours.");
+        if (kind === "activity" && (!activityReady || !String(data.activity || "").trim() || measurement(data.minutes, 1, 1440) === null || !Number.isInteger(data.minutes)))
+          throw Error("Enter a valid activity and duration.");
+        if (kind === "water" && (!waterReady || measurement(data.amount_ml, 1, 3000) === null || !Number.isInteger(data.amount_ml)))
+          throw Error("Water logging is unavailable or the amount is invalid.");
+        if (kind === "weight" && (!adult || !weightReady || measurement(data.weight, 0.1, 500) === null))
+          throw Error("Enter a valid weight measurement.");
+        if (kind === "weight" && data.height_cm !== "" && measurement(data.height_cm, 50, 300) === null)
+          throw Error("Enter a valid height in centimetres.");
+      }
       if (kind === "meal") {
         const { data: sessionData } =
           await client.auth.getSession();
@@ -505,13 +533,16 @@ function PatientDashboardForPatient({
 
         if (error || saved !== true) {
           throw Error(
-            "Unable to save " +
-              kind +
-              ". No success has been confirmed."
+            "Unable to save " + kind + ". No success has been confirmed." +
+            (error?.code ? " Reference: " + error.code + "." : "")
           );
         }
       }
 
+      if (kind === "sleep") saveNotice = "Sleep saved for " + data.date + ".";
+      if (kind === "activity") saveNotice = "Activity added for " + data.date + ".";
+      if (kind === "water") saveNotice = "Water intake added for " + data.date + ".";
+      if (kind === "weight") saveNotice = "Measurement saved for " + data.date + ".";
       setStatus(saveNotice);
 
       if (kind === "meal") {
@@ -525,10 +556,7 @@ function PatientDashboardForPatient({
         setAiConsent(false);
       }
 
-      if (kind === "sleep") {
-        setHours("");
-        setSleepQuality("");
-      }
+      // Sleep is an upsert: keep the saved selection available for correction.
 
       if (kind === "activity") {
         setActivity("");
@@ -544,6 +572,7 @@ function PatientDashboardForPatient({
 
       if (kind === "weight") {
         setWeight("");
+        setHeightEdited(false);
       }
 
       try {
@@ -695,24 +724,27 @@ function PatientDashboardForPatient({
 
   // Calculate dashboard statistics from real saved history
 
-  const meals = diaryReady ? history?.meals || [] : [];
-  const sleep = diaryReady ? history?.sleep || [] : [];
-  const activities = diaryReady ? history?.activity || [] : [];
-  const waters = diaryReady ? history?.water || [] : [];
-  const weights = adult && diaryReady ? history?.weights || [] : [];
-
+  const sleepReady = diaryReady && Array.isArray(history?.sleep);
+  const activityReady = diaryReady && Array.isArray(history?.activity);
+  const waterReady = diaryReady && Array.isArray(history?.water);
+  const weightReady = adult && diaryReady && Array.isArray(history?.weights);
+  // The archived enhanced tracker RPC returns these keys together. Older RPCs
+  // silently ignore sleep quality, height and backdated weights, so do not
+  // advertise those writes until the enhanced response is detected.
+  const enhancedTrackers = waterReady && Array.isArray(history?.activity_daily);
+  const meals = diaryReady && Array.isArray(history?.meals) ? history.meals : [];
+  const sleep = sleepReady ? history!.sleep : [];
+  const activities = activityReady ? history!.activity : [];
+  const waters = waterReady ? history!.water : [];
+  const weights = weightReady ? [...history!.weights].sort((a,b)=>b.log_date.localeCompare(a.log_date)) : [];
   const dates = weekDays(today);
-
-  const sleepValues = new Map(
-    sleep.map((r) => [r.log_date, Number(r.hours)])
-  );
-
-  const actValues = new Map(
-    (diaryReady ? history?.activity_daily || [] : []).map((r) => [
-      r.log_date,
-      Number(r.minutes),
-    ])
-  );
+  const sleepValues = new Map(sleep.map(r => [r.log_date, Number(r.hours)]));
+  const actValues = new Map<string, number>();
+  if (diaryReady && Array.isArray(history?.activity_daily)) {
+    for (const r of history.activity_daily) actValues.set(r.log_date, Number(r.minutes));
+  } else {
+    for (const r of activities) actValues.set(r.log_date, (actValues.get(r.log_date) || 0) + Number(r.minutes));
+  }
 
   const waterValues = new Map(
     waters.map((r) => [
@@ -758,9 +790,33 @@ function PatientDashboardForPatient({
   const monthlySleep = sleep.filter(r => r.log_date.startsWith(reportMonth));
   const monthlyActivity = activities.filter(r => r.log_date.startsWith(reportMonth));
   const recentWeight = weights[0];
-  const recordedHeight=Number(history?.details?.height);
-  const recordedWeight=Number(recentWeight?.weight ?? history?.details?.weight);
-  const latestBMI = recentWeight?.bmi ?? (adult && recordedHeight >= 50 && recordedHeight <= 300 && recordedWeight > 0 ? recordedWeight / ((recordedHeight/100)**2) : null);
+  const recordedHeight = adult && diaryReady
+    ? (weights.map(w => measurement(w.height_cm, 50, 300)).find(v => v !== null)
+       ?? measurement(history?.details?.height, 50, 300))
+    : null;
+  const recordedWeight = adult && diaryReady
+    ? measurement(recentWeight?.weight ?? history?.details?.weight, 0.1, 500)
+    : null;
+  const latestBMI = adult && diaryReady
+    ? (measurement(recentWeight?.bmi, 0.01, 2000) ?? bmiFrom(recordedWeight, recordedHeight))
+    : null;
+  const formHeight = heightEdited ? height : recordedHeight === null ? "" : String(recordedHeight);
+  const bmiPreview = bmiFrom(weight, formHeight);
+  const selectedSleep = sleep.find(r => r.log_date === day);
+  // Change the common date without carrying a different day's sleep entry.
+  function changeTrackerDay(value: string) {
+    const saved = sleep.find(r => r.log_date === value);
+    setDay(value);
+    setHours(saved ? String(saved.hours) : "");
+    setSleepQuality(saved?.quality || "");
+    setSleepEdited(false);
+    setStatus(""); setError(""); setLastTracker("");
+  }
+  const effectiveHours = !sleepEdited && selectedSleep ? String(selectedSleep.hours) : hours;
+  const effectiveQuality = !sleepEdited && selectedSleep ? selectedSleep.quality || "" : sleepQuality;
+  function editSleep(nextHours: string, nextQuality: string) {
+    setSleepEdited(true); setHours(nextHours); setSleepQuality(nextQuality);
+  }
   const monthCalorieEntries = monthlyMeals.filter(m => m.calories != null);
   const monthWeights = weights.filter(w=>dateText(w.log_date).startsWith(reportMonth));
   function nutritionSummary(rows: Meal[]) {
@@ -771,9 +827,13 @@ function PatientDashboardForPatient({
       })}
     </div>;
   }
-  const trackerReady =
-    diaryReady && Array.isArray(history?.water) &&
-    Array.isArray(history?.activity_daily);
+  function trackerMessage(kind: string) {
+    return lastTracker === kind && (error || status) ? (
+      <p role={error ? "alert" : "status"} style={{color:error?"#a12622":"#047857",fontWeight:700}}>
+        {error || status}
+      </p>
+    ) : null;
+  }
 
   function mealList(rows: Meal[]) {
     return rows.length ? (
@@ -980,23 +1040,6 @@ function PatientDashboardForPatient({
           <p>No measurements recorded.</p>
         )}
       </div>
-    );
-  }
-
-  function dateField() {
-    return (
-      <label>
-        Date
-
-        <input
-          style={input}
-          type="date"
-          max={today}
-          required
-          value={day}
-          onChange={(e) => setDay(e.target.value)}
-        />
-      </label>
     );
   }
 
@@ -1621,435 +1664,150 @@ function PatientDashboardForPatient({
             {diaryReady ? nutritionSummary(todayMeals) : <p>Enable the diary to view recorded nutrition.</p>}
             <button type="button" style={secondary} onClick={()=>setScreen("planner")}>Weekly meal planner</button>
           </div>}
-          {/* PATIENT EHR */}
-
+          {/* PATIENT EHR: entry first, history below; each tracker independent. */}
           {screen === "ehr" && (
             <>
               <div style={card}>
-                <h2>Patient EHR</h2>
-
-                <p>
-                  <b>Name:</b> {patient.full_name}
-                </p>
-
-                <p>
-                  <b>DOB:</b> {patient.dob}
-                </p>
-
-                <p>
-                  <b>
-                    {adult
-                      ? "Mobile"
-                      : "Caregiver mobile"}
-                    :
-                  </b>{" "}
-                  {patient.dial_code} {patient.mobile}
-                </p>
-
-                <p>
-                  <b>Address:</b>{" "}
-                  {patient.address || "Not recorded"},
-                  {" "}
-                  {patient.country}
-                </p>
-
-                {patient.guardian_name && (
-                  <p>
-                    <b>Caregiver:</b>{" "}
-                    {patient.guardian_name} ·{" "}
-                    {patient.relationship}
-                  </p>
-                )}
+                <h2 style={{marginTop:0}}>Patient EHR</h2>
+                <p><b>{patient.full_name}</b> · {patient.age} years · {patient.gender}</p>
+                {adult && <div style={{display:"grid",gridTemplateColumns:"repeat(3,minmax(0,1fr))",gap:8}}>
+                  {[["Height",recordedHeight===null?"—":recordedHeight+" cm"],["Weight",recordedWeight===null?"—":recordedWeight+" kg"],["BMI",latestBMI===null?"—":latestBMI.toFixed(1)]].map(([label,value])=>
+                    <div key={label} style={{background:"#f0fdf4",borderRadius:12,padding:10,minWidth:0}}>
+                      <small>{label}</small><p style={{margin:"5px 0",fontWeight:800,fontSize:18}}>{value}</p>
+                    </div>
+                  )}
+                </div>}
+                <p>Record your daily measurements and wellbeing below. {adult ? "BMI is calculated from recorded height and weight." : "Caregivers can record shared sleep, activity and water."}</p>
+                <label>Update date
+                  <input type="date" max={today} required style={input} value={day} disabled={locked} onChange={e=>changeTrackerDay(e.target.value)}/>
+                </label>
+                <small>Sleep replaces the selected day's record. Activity and water add entries.</small>
+                {!diaryReady && <p role="note">Accept the health diary acknowledgement above to save updates.</p>}
+                {diaryReady && !enhancedTrackers && <p role="note" style={{color:"#854d0e"}}>
+                  Some enhanced tracker fields are unavailable in the installed database. Existing sleep and activity can still be saved. Install or verify the tracker migration for water, height, sleep quality and backdated weight.
+                </p>}
               </div>
 
-              {adult && (
-                <div style={card}>
-                  <h2>Medical and lifestyle history</h2>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,280px),1fr))",gap:12,alignItems:"start"}}>
+                {adult && <form style={card} onSubmit={e=>{
+                  e.preventDefault();
+                  if (!weightReady || (!enhancedTrackers && day!==today)) return;
+                  void write("weight",{date:day,weight:Number(weight),height_cm:enhancedTrackers?formHeight:""});
+                }}>
+                  <h2 style={{marginTop:0}}>⚖️ Height, weight &amp; BMI</h2>
+                  <fieldset disabled={diaryLocked || !weightReady || (!enhancedTrackers && day!==today)} style={{border:0,padding:0,margin:0,minWidth:0}}>
+                    <label>Weight (kg)
+                      <input style={input} type="number" min="0.1" max="500" step="0.1" required value={weight} placeholder={recordedWeight===null?"Enter measured weight":String(recordedWeight)} onChange={e=>setWeight(e.target.value)}/>
+                    </label>
+                    <label>Height (cm)
+                      <input style={input} type="number" min="50" max="300" step="0.1" value={formHeight} disabled={!enhancedTrackers} placeholder="Enter measured height" onChange={e=>{setHeightEdited(true);setHeight(e.target.value)}}/>
+                    </label>
+                    <p><b>BMI preview: {enhancedTrackers && bmiPreview!==null ? bmiPreview.toFixed(1) : "—"}</b></p>
+                    <button type="submit" style={button} disabled={!weight.trim() || measurement(weight,0.1,500)===null || (enhancedTrackers && formHeight!=="" && measurement(formHeight,50,300)===null)}>Save measurement</button>
+                  </fieldset>
+                  {!weightReady && diaryReady && <p>Measurement history is unavailable. Check the dashboard RPC.</p>}
+                  {weightReady && !enhancedTrackers && <p>Legacy weight recording is available for today only. Height and saved BMI require the tracker migration.</p>}
+                  {trackerMessage("weight")}
+                </form>}
 
-                  {Object.entries(
-                    diaryReady ? history?.details || {} : {}
-                  ).map(([k, v]) => (
-                    <p key={k}>
-                      <b>
-                        {k.replace(/_/g, " ")}:
-                      </b>{" "}
-                      {v ?? "Not recorded"}
-                    </p>
-                  ))}
-                </div>
-              )}
-
-              {!trackerReady ? (
-                <div style={card}>
-                  <p>
-                    {diaryReady ? "Tracker data unavailable. Check the installed tracker SQL migration." : "Enable the diary to view and record tracking history."}
-                  </p>
-                </div>
-              ) : (
-                <>
-
-                  {/* SLEEP TRACKER */}
-
-                  {sleepHistory()}
-
-                  <form
-                    style={card}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-
-                      void write("sleep", {
-                        date: day,
-                        hours: Number(hours),
-                        quality: sleepQuality,
-                      });
-                    }}
-                  >
-                    <h2>🌙 Add sleep update</h2>
-
-                    {dateField()}
-
-                    <label>
-                      Hours slept
-
-                      <select
-                        style={input}
-                        required
-                        value={hours}
-                        onChange={(e) =>
-                          setHours(e.target.value)
-                        }
-                      >
-                        <option value="">
-                          Select hours
-                        </option>
-
-                        {hourOptions.map((h) => (
-                          <option key={h} value={h}>
-                            {h} hours
-                          </option>
-                        ))}
+                <form style={card} onSubmit={e=>{
+                  e.preventDefault();
+                  if (!sleepReady || effectiveHours==="") return;
+                  void write("sleep",{date:day,hours:Number(effectiveHours),quality:enhancedTrackers?effectiveQuality:""});
+                }}>
+                  <h2 style={{marginTop:0}}>🌙 Sleep update</h2>
+                  <fieldset disabled={diaryLocked || !sleepReady} style={{border:0,padding:0,margin:0,minWidth:0}}>
+                    <label>Hours slept
+                      <select style={input} required value={effectiveHours} onChange={e=>editSleep(e.target.value,effectiveQuality)}>
+                        <option value="">Select hours</option>
+                        {hourOptions.map(h=><option key={h} value={h}>{h} hours</option>)}
+                        {effectiveHours!=="" && !hourOptions.includes(Number(effectiveHours)) && <option value={effectiveHours}>{effectiveHours} hours (recorded)</option>}
                       </select>
                     </label>
-
-                    <label>
-                      Sleep quality
-
-                      <select
-                        style={input}
-                        value={sleepQuality}
-                        onChange={(e) =>
-                          setSleepQuality(
-                            e.target.value
-                          )
-                        }
-                      >
-                        <option value="">
-                          Not specified
-                        </option>
-
-                        {qualityOptions.map((q) => (
-                          <option key={q}>{q}</option>
-                        ))}
+                    <label>Sleep quality
+                      <select style={input} disabled={!enhancedTrackers} value={effectiveQuality} onChange={e=>editSleep(effectiveHours,e.target.value)}>
+                        <option value="">Not specified</option>
+                        {qualityOptions.map(q=><option key={q}>{q}</option>)}
                       </select>
                     </label>
+                    {selectedSleep && <small>Recorded: {selectedSleep.hours} hours{selectedSleep.quality?" · "+selectedSleep.quality:""}. Save to correct this day.</small>}
+                    <button type="submit" style={button} disabled={effectiveHours===""}>{selectedSleep?"Update sleep":"Save sleep"}</button>
+                  </fieldset>
+                  {!sleepReady && diaryReady && <p>Sleep history is unavailable. Check the dashboard RPC.</p>}
+                  {trackerMessage("sleep")}
+                </form>
 
-                    <button
-                      type="submit"
-                      style={button}
-                      disabled={
-                        locked || hours === ""
-                      }
-                    >
-                      Save sleep
-                    </button>
-                  </form>
-
-                  {/* WEEKLY ACTIVITY TRACKER */}
-
-                  {activityHistory()}
-
-                  <form
-                    style={card}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-
-                      void write("activity", {
-                        date: day,
-                        activity:
-                          activity === "Other"
-                            ? customActivity.trim()
-                            : activity,
-                        minutes: Number(
-                          minutes === "custom"
-                            ? customMinutes
-                            : minutes
-                        ),
-                      });
-                    }}
-                  >
-                    <h2>🏃 Add activity update</h2>
-
-                    {dateField()}
-
-                    <label>
-                      Activity type
-
-                      <select
-                        style={input}
-                        required
-                        value={activity}
-                        onChange={(e) =>
-                          setActivity(e.target.value)
-                        }
-                      >
-                        <option value="">
-                          Select activity
-                        </option>
-
-                        {activityOptions.map((a) => (
-                          <option key={a}>{a}</option>
-                        ))}
+                <form style={card} onSubmit={e=>{
+                  e.preventDefault();
+                  if (!activityReady) return;
+                  void write("activity",{date:day,activity:activity==="Other"?customActivity.trim():activity,minutes:Number(minutes==="custom"?customMinutes:minutes)});
+                }}>
+                  <h2 style={{marginTop:0}}>🏃 Activity update</h2>
+                  <fieldset disabled={diaryLocked || !activityReady} style={{border:0,padding:0,margin:0,minWidth:0}}>
+                    <label>Activity type
+                      <select style={input} required value={activity} onChange={e=>setActivity(e.target.value)}>
+                        <option value="">Select activity</option>
+                        {activityOptions.map(a=><option key={a}>{a}</option>)}
                       </select>
                     </label>
-
-                    {activity === "Other" && (
-                      <label>
-                        Describe activity
-
-                        <input
-                          style={input}
-                          required
-                          maxLength={120}
-                          value={customActivity}
-                          onChange={(e) =>
-                            setCustomActivity(
-                              e.target.value
-                            )
-                          }
-                        />
-                      </label>
-                    )}
-
-                    <label>
-                      Duration
-
-                      <select
-                        style={input}
-                        required
-                        value={minutes}
-                        onChange={(e) =>
-                          setMinutes(e.target.value)
-                        }
-                      >
-                        <option value="">
-                          Select duration
-                        </option>
-
-                        {minuteOptions.map((m) => (
-                          <option
-                            key={m}
-                            value={m}
-                          >
-                            {m} minutes
-                          </option>
-                        ))}
-
-                        <option value="custom">
-                          Other duration
-                        </option>
+                    {activity==="Other" && <label>Describe activity<input style={input} required maxLength={120} value={customActivity} onChange={e=>setCustomActivity(e.target.value)}/></label>}
+                    <label>Duration
+                      <select style={input} required value={minutes} onChange={e=>setMinutes(e.target.value)}>
+                        <option value="">Select duration</option>
+                        {minuteOptions.map(m=><option key={m} value={m}>{m} minutes</option>)}
+                        <option value="custom">Other duration</option>
                       </select>
                     </label>
+                    {minutes==="custom" && <label>Minutes<input style={input} type="number" required min="1" max="1440" step="1" value={customMinutes} onChange={e=>setCustomMinutes(e.target.value)}/></label>}
+                    <p>Recorded for selected day: <b>{actValues.has(day)?actValues.get(day)+" min":"Not logged"}</b></p>
+                    <button type="submit" style={button} disabled={!activity||!minutes||(activity==="Other"&&!customActivity.trim())||(minutes==="custom"&&measurement(customMinutes,1,1440)===null)}>Save activity</button>
+                  </fieldset>
+                  {!activityReady && diaryReady && <p>Activity history is unavailable. Check the dashboard RPC.</p>}
+                  {trackerMessage("activity")}
+                </form>
 
-                    {minutes === "custom" && (
-                      <label>
-                        Minutes
-
-                        <input
-                          style={input}
-                          type="number"
-                          required
-                          min="1"
-                          max="1440"
-                          step="1"
-                          value={customMinutes}
-                          onChange={(e) =>
-                            setCustomMinutes(
-                              e.target.value
-                            )
-                          }
-                        />
-                      </label>
-                    )}
-
-                    <button
-                      type="submit"
-                      style={button}
-                      disabled={
-                        locked ||
-                        !activity ||
-                        !minutes ||
-                        (activity === "Other" &&
-                          !customActivity.trim())
-                      }
-                    >
-                      Save activity
-                    </button>
-                  </form>
-
-                  {/* WATER INTAKE TRACKER */}
-
-                  {waterHistory()}
-
-                  <form
-                    style={card}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-
-                      void write("water", {
-                        date: day,
-                        amount_ml: Number(
-                          water === "custom"
-                            ? customWater
-                            : water
-                        ),
-                      });
-                    }}
-                  >
-                    <h2>💧 Log water intake</h2>
-
-                    {dateField()}
-
-                    <label>
-                      Amount consumed
-
-                      <select
-                        style={input}
-                        required
-                        value={water}
-                        onChange={(e) =>
-                          setWater(e.target.value)
-                        }
-                      >
-                        <option value="">
-                          Select water amount
-                        </option>
-
-                        {waterOptions.map((m) => (
-                          <option key={m} value={m}>
-                            {m} ml
-                          </option>
-                        ))}
-
-                        <option value="custom">
-                          Other amount
-                        </option>
+                <form style={card} onSubmit={e=>{
+                  e.preventDefault();
+                  if (!waterReady) return;
+                  void write("water",{date:day,amount_ml:Number(water==="custom"?customWater:water)});
+                }}>
+                  <h2 style={{marginTop:0}}>💧 Water intake</h2>
+                  <fieldset disabled={diaryLocked || !waterReady} style={{border:0,padding:0,margin:0,minWidth:0}}>
+                    <label>Amount consumed
+                      <select style={input} required value={water} onChange={e=>setWater(e.target.value)}>
+                        <option value="">Select water amount</option>
+                        {waterOptions.map(m=><option key={m} value={m}>{m} ml</option>)}
+                        <option value="custom">Other amount</option>
                       </select>
                     </label>
+                    {water==="custom" && <label>Amount (ml)<input style={input} type="number" min="1" max="3000" step="1" required value={customWater} onChange={e=>setCustomWater(e.target.value)}/></label>}
+                    <p>Recorded for selected day: <b>{waterValues.has(day)?waterValues.get(day)+" ml":"Not logged"}</b></p>
+                    <button type="submit" style={button} disabled={!water||(water==="custom"&&measurement(customWater,1,3000)===null)}>Save water intake</button>
+                  </fieldset>
+                  {!waterReady && diaryReady && <p role="note">Water logging requires the existing tracker migration. Other trackers remain available.</p>}
+                  {trackerMessage("water")}
+                </form>
+              </div>
 
-                    {water === "custom" && (
-                      <label>
-                        Amount (ml)
-
-                        <input
-                          style={input}
-                          type="number"
-                          min="1"
-                          max="3000"
-                          required
-                          step="1"
-                          value={customWater}
-                          onChange={(e) =>
-                            setCustomWater(
-                              e.target.value
-                            )
-                          }
-                        />
-                      </label>
-                    )}
-
-                    <p style={{ fontSize: 13 }}>
-                      Each saved drink is added
-                      to the total for the selected date.
-                    </p>
-
-                    <button
-                      type="submit"
-                      style={button}
-                      disabled={locked || !water}
-                    >
-                      Save water intake
-                    </button>
-                  </form>
-
-                  {/* ADULT WEIGHT TRACKER */}
-
-                  {adult && (
-                    <>
-                      {weightHistory()}
-
-                      <form
-                        style={card}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-
-                          void write("weight", {
-                            date: day,
-                            weight: Number(weight),
-                            height_cm: height,
-                          });
-                        }}
-                      >
-                        <h2>
-                          ⚖️ Add weight measurement
-                        </h2>
-
-                        {dateField()}
-
-                        <label>
-                          Weight (kg)
-
-                          <input
-                            style={input}
-                            type="number"
-                            required
-                            min=".1"
-                            max="500"
-                            step=".1"
-                            value={weight}
-                            onChange={(e) =>
-                              setWeight(e.target.value)
-                            }
-                          />
-                        </label>
-
-                        <label>
-                          Height (cm, optional)
-
-                          <input
-                            style={input}
-                            type="number"
-                            min="50"
-                            max="300"
-                            step=".1"
-                            value={height}
-                            onChange={(e) =>
-                              setHeight(e.target.value)
-                            }
-                          />
-                        </label>
-
-                        <button
-                          type="submit"
-                          style={button}
-                          disabled={locked || !weight}
-                        >
-                          Save measurement
-                        </button>
-                      </form>
-                    </>
-                  )}
-                </>
-              )}
+              <h2>Tracking history</h2>
+              {sleepReady && sleepHistory()}
+              {activityReady && activityHistory()}
+              {waterReady && waterHistory()}
+              {weightReady && weightHistory()}
+              <div style={card}>
+                <h2>Patient details</h2>
+                <p><b>Name:</b> {patient.full_name}</p>
+                <p><b>DOB:</b> {patient.dob}</p>
+                <p><b>{adult?"Mobile":"Caregiver mobile"}:</b> {patient.dial_code} {patient.mobile}</p>
+                <p><b>Address:</b> {patient.address || "Not recorded"}, {patient.country}</p>
+                {patient.guardian_name && <p><b>Caregiver:</b> {patient.guardian_name} · {patient.relationship}</p>}
+              </div>
+              {adult && diaryReady && <div style={card}>
+                <h2>Medical and lifestyle history</h2>
+                <p>Previously recorded enrolment information (read-only here). Use the update forms above for daily tracking.</p>
+                {Object.entries(history?.details || {}).filter(([key])=>!["height","weight"].includes(key)).map(([k,v])=><p key={k}><b>{k.replace(/_/g," ")}:</b> {v ?? "Not recorded"}</p>)}
+                {!Object.keys(history?.details || {}).length && <p>No enrolment history recorded.</p>}
+              </div>}
             </>
           )}
 
@@ -2092,15 +1850,10 @@ function PatientDashboardForPatient({
                 </button>
               </div>
 
-              {sleepHistory()}
-
-              {trackerReady && (
-                <>
-                  {activityHistory()}
-                  {waterHistory()}
-                  {adult && weightHistory()}
-                </>
-              )}
+              {sleepReady && sleepHistory()}
+              {activityReady && activityHistory()}
+              {waterReady && waterHistory()}
+              {weightReady && weightHistory()}
 
               <div style={card}>
                 <h2>Meal history for selected month</h2>
