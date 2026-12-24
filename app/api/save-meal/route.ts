@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 
 import {
   failure,
@@ -17,9 +16,7 @@ export async function POST(req: Request) {
       body?.patientId
     );
 
-    if (ctx.response) {
-      return ctx.response;
-    }
+    if (ctx.response) return ctx.response;
 
     const category =
       body.meal_type ??
@@ -55,17 +52,45 @@ export async function POST(req: Request) {
       );
     }
 
-    const insertPayload = {
+    const nutrition_estimates_v1: Record<
+      string,
+      number
+    > = {};
+
+    if (ctx.adult) {
+      for (const key of [
+        "protein_g",
+        "carbs_g",
+        "fat_g",
+        "sugar_g",
+        "fibre_g",
+      ]) {
+        const v =
+          body.nutrition_estimates_v1?.[key];
+
+        if (
+          typeof v === "number" &&
+          Number.isFinite(v) &&
+          v >= 0 &&
+          v <= 5000
+        ) {
+          nutrition_estimates_v1[key] =
+            Math.round(v * 10) / 10;
+        }
+      }
+    }
+
+    const dataToSave = {
       category,
-
       description: description.trim(),
-
       food_group: groups,
-
       confidence: body.confidence,
 
       ...(ctx.adult
-        ? { calories: body.calories }
+        ? {
+            calories: body.calories,
+            nutrition_estimates_v1,
+          }
         : {}),
     };
 
@@ -73,18 +98,18 @@ export async function POST(req: Request) {
       "calgpt_dashboard_save_meal_v1",
       {
         p_id: ctx.patientId,
-        p_data: insertPayload,
+        p_data: dataToSave,
       }
     );
 
     if (error || !data?.id) {
       console.error(
-        "SUPABASE INSERT ERROR:",
+        "CalGPT meal save failed",
         error?.code || "no_record_returned"
       );
 
       return failure(
-        "Meal could not be saved. Please try again.",
+        "Meal could not be saved. Check the entry and try again.",
         500
       );
     }
