@@ -308,15 +308,14 @@ type DashboardProps = {
   onBack?: () => void;
   onWithdraw?: () => void;
   busy?: boolean;
-  // Optional integration with the parent's VERIFIED live clinical workflow.
-  // No payment/session/referral is created by this dashboard itself.
+  // Retained for compatibility with existing parent components.
   onConsultation?: (patient: Patient, kind: ConsultationKind) => void;
 };
 export default function PatientDashboard(props: DashboardProps) {
   return <PatientDashboardForPatient key={props.patient.id} {...props} />;
 }
 function PatientDashboardForPatient({
-  client, patient, onBack, onWithdraw, busy: parentBusy = false, onConsultation,
+  client, patient, onBack, onWithdraw, busy: parentBusy = false,
 }: DashboardProps) {
   const adult = patient.age >= 18 && !patient.guardian_name;
 
@@ -339,6 +338,12 @@ function PatientDashboardForPatient({
   const [calories, setCalories] = useState("");
   const [confidence, setConfidence] = useState("");
   const [aiConsent, setAiConsent] = useState(false);
+  const [foodHint, setFoodHint] = useState("");
+  const [portionGrams, setPortionGrams] = useState("");
+  const [portionBasis, setPortionBasis] = useState("");
+  const [portionConfidence, setPortionConfidence] = useState("");
+  const [needsPortionConfirmation, setNeedsPortionConfirmation] = useState(false);
+  const [portionConfirmed, setPortionConfirmed] = useState(false);
   const [nutrition, setNutrition] = useState<Nutrition>({});
   const [advice, setAdvice] = useState("");
   const [kind, setKind] = useState<ConsultationKind>("new_gp");
@@ -367,30 +372,111 @@ function PatientDashboardForPatient({
   const [lastTracker, setLastTracker] = useState("");
   const [heightEdited, setHeightEdited] = useState(false);
 
-  const [consult, setConsult] = useState<{
-    status: string;
+  // Stripe checkout (existing CalGPT payment ledger / API contract).
+  type CheckoutStatus = {
     id?: string;
-  } | null>(null);
+    status: "none" | "pending" | "paid" | "referred" | "expired";
+    reference?: string;
+    consentToken?: string;
+    test?: boolean;
+    kind?: ConsultationKind;
+  };
+  const [checkoutStatus, setCheckoutStatus] = useState<CheckoutStatus | null>(null);
+  const [consultReason, setConsultReason] = useState("");
+  const [clinicalConsent, setClinicalConsent] = useState(false);
+  const [requestId, setRequestId] = useState("");
+  const [checkoutError, setCheckoutError] = useState("");
+  const [checkingPayment, setCheckingPayment] = useState(false);
+  const [startingPayment, setStartingPayment] = useState(false);
 
-  async function consultation(
-    action: "status" | "request" | "cancel"
-  ) {
-    const { data, error } = await client.rpc(
-      "calgpt_dashboard_consult_v1",
-      {
-        p_id: patient.id,
-        p_action: action,
-      }
-    );
-
-    if (error || !data?.status) {
-      throw Error(
-        "Could not update consultation request."
-      );
-    }
-
-    setConsult(data);
+  async function checkoutHeaders() {
+    const { data, error } = await client.auth.getSession();
+    if (error || !data.session) throw Error("Please sign in again.");
+    return { "Content-Type": "application/json", Authorization: "Bearer " + data.session.access_token };
   }
+
+  async function refreshCheckout(id?: string) {
+    if (!adult) return;
+    setCheckingPayment(true);
+    setCheckoutError("");
+    setCheckoutStatus(null);
+    try {
+      const params = new URLSearchParams({ patientId: patient.id });
+      if (id) params.set("id", id);
+      const response = await fetch("/api/stripe/create-checkout?" + params, {
+        headers: await checkoutHeaders(), cache: "no-store",
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || !["none", "pending", "paid", "referred", "expired"].includes(result.status)) {
+        throw Error(result?.error || "Payment status unavailable. Check the Stripe API deployment.");
+      }
+      if (id && result.status === "none") {
+        throw Error("Payment reference not found. If you paid, contact support before paying again.");
+      }
+      setCheckoutStatus(result as CheckoutStatus);
+    } catch (e) {
+      setCheckoutError(e instanceof Error ? e.message : "Unable to verify payment status.");
+    } finally {
+      setCheckingPayment(false);
+    }
+  }
+
+  function returnReference() {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("consultation_id") || undefined;
+  }
+
+  async function startCheckout(resume = false) {
+    if (!adult || startingPayment || checkingPayment || locked) return;
+    if (resume ? checkoutStatus?.status !== "pending" : checkoutStatus?.status !== "none" || !clinicalConsent || !consultReason.trim()) return;
+    const id = resume ? checkoutStatus?.id : requestId || crypto.randomUUID();
+    if (!id) return;
+    setRequestId(id);
+    setStartingPayment(true);
+    setCheckoutError("");
+    try {
+      const response = await fetch("/api/stripe/create-checkout", {
+        method: "POST", headers: await checkoutHeaders(),
+        body: JSON.stringify({ patientId: patient.id, requestId: id,
+          kind: resume ? checkoutStatus?.kind || kind : kind,
+          reason: consultReason.trim(), consent: clinicalConsent, resume }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || typeof result?.url !== "string") {
+        throw Error(result?.error || "Unable to open Stripe Checkout.");
+      }
+      const url = new URL(result.url);
+      if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || url.username || url.password) throw Error("Invalid Stripe Checkout URL.");
+      window.location.assign(url.href);
+      // Keep payment controls locked while navigating away.
+    } catch (e) {
+      setStartingPayment(false);
+      // A checkout may have been created even if the response was lost.
+      // Check the server ledger before allowing another attempt.
+      await refreshCheckout();
+      setCheckoutError(e instanceof Error ? e.message : "Checkout unavailable. Check your payment before retrying.");
+    }
+  }
+
+  function newConsultation() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("payment");
+    url.searchParams.delete("consultation_id");
+    window.history.replaceState(window.history.state, "", url);
+    setRequestId("");
+    setConsultReason("");
+    setClinicalConsent(false);
+    void refreshCheckout();
+  }
+
+  useEffect(() => {
+    if (adult && returnReference()) {
+      setScreen("consultation");
+      void refreshCheckout(returnReference());
+    }
+    // The dashboard is keyed by patient ID.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patient.id, adult]);
 
   const locked = busy || parentBusy;
   const diaryReady = history?.enabled === true;
@@ -483,6 +569,7 @@ function PatientDashboardForPatient({
           throw Error("Enter a valid height in centimetres.");
       }
       if (kind === "meal") {
+        if (adult && needsPortionConfirmation && !portionConfirmed) throw Error("Confirm or correct the estimated serving before saving.");
         const { data: sessionData } =
           await client.auth.getSession();
 
@@ -554,6 +641,8 @@ function PatientDashboardForPatient({
          setAdvice("");
         setConfidence("");
         setAiConsent(false);
+        setFoodHint(""); setPortionGrams(""); setPortionBasis(""); setPortionConfidence("");
+        setNeedsPortionConfirmation(false); setPortionConfirmed(false);
       }
 
       // Sleep is an upsert: keep the saved selection available for correction.
@@ -606,6 +695,8 @@ function PatientDashboardForPatient({
          setNutrition({});
          setAdvice("");
       setAiConsent(false);
+        setFoodHint(""); setPortionGrams(""); setPortionBasis(""); setPortionConfidence("");
+        setNeedsPortionConfirmation(false); setPortionConfirmed(false);
 
       const url = URL.createObjectURL(file);
 
@@ -670,7 +761,11 @@ function PatientDashboardForPatient({
         throw Error("Sign in again.");
       }
 
+      if (adult && portionGrams.trim() && measurement(portionGrams, 1, 2000) === null) throw Error("Enter serving weight from 1 to 2000 g.");
+      setNutrition({}); setCalories(""); setGroups([]); setConfidence(""); setAdvice("");
+      setPortionBasis(""); setPortionConfidence(""); setNeedsPortionConfirmation(false); setPortionConfirmed(false);
       const res = await fetch("/api/analyze", {
+        cache: "no-store",
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -680,6 +775,7 @@ function PatientDashboardForPatient({
         body: JSON.stringify({
           patientId: patient.id,
           image: photo,
+          ...(adult ? { food_hint: foodHint.trim(), portion_grams: portionGrams.trim() ? Number(portionGrams) : null } : {}),
         }),
       });
 
@@ -695,10 +791,13 @@ function PatientDashboardForPatient({
         );
       }
 
+      if (result.analysis_version !== "food-ai-v3") throw Error("Food AI server is an older version. Redeploy the matching analyze route and dashboard (food-ai-v3).");
+      setPortionBasis(adult && typeof result.portion_basis === "string" ? result.portion_basis : "");
+      setPortionConfidence(adult && typeof result.portion_confidence === "string" ? result.portion_confidence : "");
+      setNeedsPortionConfirmation(adult && result.portion_confirmation_required === true);
       setGroups(result.groups.filter((g: unknown): g is string => typeof g === "string"));
       setNutrition(adult ? readNutrition(result.nutrition_estimates_v1) : {});
-      setAdvice(adult && typeof result.portionAdvice === "string" ?
-        "Photo estimates are approximate. Review the food and portion before saving." : "");
+      setAdvice(adult && typeof result.portionAdvice === "string" ? result.portionAdvice.slice(0, 400) : "");
       setConfidence(result.confidence || "");
 
       if (adult) {
@@ -709,15 +808,16 @@ function PatientDashboardForPatient({
         );
 
         if (
-          !description.trim() &&
-          typeof result.description === "string"
+          typeof result.description === "string" && result.description.trim()
         ) {
           setDescription(result.description);
         }
       }
 
       setStatus(
-        "Food groups identified. Add or correct the meal description before saving."
+        result.confidence === "low" || result.groups.includes("Unclear")
+          ? "Food identification uncertain. Enter the food name and serving weight, or take a clearer photo."
+          : "Food identified. Check the estimated serving and nutrients before saving."
       );
     });
   }
@@ -1097,7 +1197,7 @@ function PatientDashboardForPatient({
           disabled={locked}
           onClick={() => {
             setScreen("consultation");
-            void run(() => consultation("status"));
+            if (adult) void refreshCheckout(returnReference() || checkoutStatus?.id);
           }}
         >
           Doctor consultation · R250
@@ -1185,66 +1285,56 @@ function PatientDashboardForPatient({
           </p>
 
           <p>Patient: {patient.full_name}</p>
-          <label>Consultation type
-            <select style={input} value={kind} onChange={e=>setKind(e.target.value as ConsultationKind)}>
-              <option value="new_gp">New GP consultation</option>
-              <option value="prescription_review">Prescription consultation (including GLP-1 if clinically appropriate)</option>
-              <option value="follow_up">GP follow-up</option>
-            </select>
-          </label>
-          {onConsultation ? (
-            <button type="button" style={button} disabled={locked} onClick={()=>onConsultation(patient,kind)}>Continue to clinical consultation</button>
+          {!adult ? (
+            <p>Caregiver-assisted payment is not connected yet. Contact the clinical service for a teen consultation.</p>
           ) : (
-            <p role="note"><b>Online booking and payment are not connected.</b> No payment will be taken from this screen.</p>
-          )}
-
-          <p>
-            The optional request below sends an administrative request to
-            CalGPT's consultation queue. It is not
-            consent to treatment, a confirmed
-            appointment, or a payment. Clinical
-            consent and Stripe checkout remain in
-            the existing clinical workflow.
-          </p>
-
-          {consult?.status ===
-          "awaiting_clinical_workflow" ? (
             <>
-              <p role="status">
-                <b>
-                  Request received in CalGPT queue.
-                </b>
-                {" "}
-                Awaiting connection to the clinical
-                service. No payment has been taken.
-              </p>
-
-              <small>Reference: {consult.id}</small>
-
-              <button
-                type="button"
-                style={secondary}
-                disabled={locked}
-                onClick={() =>
-                  void run(() =>
-                    consultation("cancel")
-                  )
-                }
-              >
-                Cancel request
-              </button>
+              {checkoutError && <p role="alert" style={{ color: "#a12622" }}>{checkoutError}</p>}
+              {checkoutStatus?.status === "referred" ? (
+                <div role="status">
+                  <p><b>{checkoutStatus.test ? "Test payment and sandbox referral confirmed" : "Payment confirmed. Referral sent to CareScriber."}</b></p>
+                  <p>Reference: {checkoutStatus.reference}</p>
+                  {checkoutStatus.consentToken && <p>Consent code: {checkoutStatus.consentToken}</p>}
+                  <p>A doctor still needs to accept your consultation.</p>
+                  <button type="button" style={secondary} disabled={checkingPayment || startingPayment || locked} onClick={newConsultation}>Start a new consultation</button>
+                </div>
+              ) : checkoutStatus?.status === "paid" ? (
+                <p role="status"><b>Payment confirmed.</b> CareScriber referral delivery is pending. Do not pay again.</p>
+              ) : checkoutStatus?.status === "pending" ? (
+                <>
+                  <p role="status">Payment not yet confirmed. If you have already paid, refresh the status. Do not pay again.</p>
+                  <button type="button" style={button} disabled={checkingPayment || startingPayment || locked} onClick={() => void startCheckout(true)}>{startingPayment ? "Opening Stripe…" : "Resume Stripe checkout"}</button>
+                </>
+              ) : checkoutStatus?.status === "expired" ? (
+                <>
+                  <p>Checkout expired. No successful payment has been confirmed.</p>
+                  <button type="button" style={secondary} disabled={checkingPayment || startingPayment || locked} onClick={newConsultation}>Start new checkout</button>
+                </>
+              ) : (
+                <>
+                  <label>Consultation type
+                    <select style={input} value={kind} disabled={startingPayment} onChange={e => setKind(e.target.value as ConsultationKind)}>
+                      <option value="new_gp">New GP consultation</option>
+                      <option value="prescription_review">Prescription consultation (including GLP-1 if clinically appropriate)</option>
+                      <option value="follow_up">GP follow-up</option>
+                    </select>
+                  </label>
+                  <label>Reason for consultation
+                    <textarea style={input} value={consultReason} maxLength={2000} disabled={startingPayment} onChange={e => setConsultReason(e.target.value)} placeholder="Briefly describe what you would like to discuss with the doctor." />
+                  </label>
+                  <label style={{ display: "flex", gap: 10, alignItems: "flex-start", margin: "12px 0" }}>
+                    <input type="checkbox" checked={clinicalConsent} disabled={startingPayment} onChange={e => setClinicalConsent(e.target.checked)} />
+                    <span>I request a virtual GP consultation and agree to share my patient details and consultation reason with the treating clinical service. I understand that R250 is the consultation fee and a prescription is not guaranteed.</span>
+                  </label>
+                  <button type="button" style={button} disabled={locked || checkingPayment || startingPayment || checkoutStatus?.status !== "none" || !clinicalConsent || !consultReason.trim()} onClick={() => void startCheckout()}>
+                    {startingPayment ? "Opening Stripe…" : "Pay R250 via Stripe"}
+                  </button>
+                  <p style={{ fontSize: 13, textAlign: "center" }}>Secure Stripe Checkout · Payment is confirmed by the server.</p>
+                  {checkingPayment && <p role="status">Checking existing payment status…</p>}
+                </>
+              )}
+              <button type="button" style={secondary} disabled={checkingPayment || startingPayment || locked} onClick={() => void refreshCheckout(returnReference() || checkoutStatus?.id)}>Refresh payment / referral status</button>
             </>
-          ) : (
-            <button
-              type="button"
-              style={button}
-              disabled={locked || !consult}
-              onClick={() =>
-                void run(() => consultation("request"))
-              }
-            >
-              Send administrative request (no booking or payment)
-            </button>
           )}
 
           <button
@@ -1542,10 +1632,19 @@ function PatientDashboardForPatient({
                       />
                       {" "}
                       Send this food-only photo for
-                      AI food-group identification.
+                      AI food identification{adult ? " and estimated nutrition" : ""}.
                       No people or personal documents.
                     </label>
 
+                    {adult && <div>
+                      <label>Food name (optional, if photo is unclear)
+                        <input style={input} maxLength={100} disabled={locked} value={foodHint} placeholder="e.g. potato crisps" onChange={e=>{setFoodHint(e.target.value); setNutrition({}); setCalories(""); setPortionBasis(""); setPortionConfidence(""); setNeedsPortionConfirmation(false); setPortionConfirmed(false); setAdvice(""); setConfidence(""); setGroups([]);}} />
+                      </label>
+                      <label>Amount eaten in grams (optional)
+                        <input style={input} type="number" min="1" max="2000" step="0.1" disabled={locked} value={portionGrams} placeholder="e.g. 30" onChange={e=>{setPortionGrams(e.target.value); setNutrition({}); setCalories(""); setPortionBasis(""); setPortionConfidence(""); setNeedsPortionConfirmation(false); setPortionConfirmed(false); setAdvice(""); setConfidence(""); setGroups([]);}} />
+                      </label>
+                      <small>Only enter food information, not personal details. If the amount is unknown, AI may show a reference serving for review.</small>
+                    </div>}
                     <button
                       type="button"
                       style={button}
@@ -1567,6 +1666,8 @@ function PatientDashboardForPatient({
          setNutrition({});
          setAdvice("");
                         setAiConsent(false);
+        setFoodHint(""); setPortionGrams(""); setPortionBasis(""); setPortionConfidence("");
+        setNeedsPortionConfirmation(false); setPortionConfirmed(false);
                       }}
                     >
                       Remove photo
@@ -1582,19 +1683,22 @@ function PatientDashboardForPatient({
 
                 {adult && <div>
                   <h3>Estimated nutritional breakdown</h3>
-                  <p>Optional photo estimates; if unavailable, leave blank.</p>
+                  <small>Food AI v3</small>
+                  <p>Values refer to the stated serving, not automatically the full package or the amount eaten.</p>
+                  {portionBasis && <p><b>Serving basis:</b> {portionBasis}</p>}
+                  {portionConfidence && <p>Serving confidence: {portionConfidence}</p>}
+                  {advice && <p>{advice}</p>}
                   {nutritionKeys.map(k => <label key={k}>{nutritionLabels[k]} (g)
                     <input style={input} type="number" min="0" max="5000" step="0.1"
                       value={nutrition[k] ?? ""} onChange={e=>{
-                        const value=e.target.value; const n=Number(value);
+                        setPortionConfirmed(false); const value=e.target.value; const n=Number(value);
                         setNutrition(old=>{const next={...old}; if(value==="" || !Number.isFinite(n) || n<0 || n>5000) delete next[k]; else next[k]=n; return next;});
                       }}/>
                   </label>)}
-                  {advice && <p>{advice}</p>}
                 </div>}
                 {confidence && (
                   <p>
-                    AI confidence: {confidence}
+                    Food identification confidence: {confidence}
                   </p>
                 )}
 
@@ -1606,7 +1710,7 @@ function PatientDashboardForPatient({
                     maxLength={500}
                     value={description}
                     onChange={(e) =>
-                      setDescription(e.target.value)
+                      { setDescription(e.target.value); setPortionConfirmed(false); }
                     }
                   />
                 </label>
@@ -1623,18 +1727,20 @@ function PatientDashboardForPatient({
                       max="20000"
                       value={calories}
                       onChange={(e) =>
-                        setCalories(e.target.value)
+                        { setCalories(e.target.value); setPortionConfirmed(false); }
                       }
                     />
                   </label>
                 )}
 
+                {adult && needsPortionConfirmation && <label style={{display:"block", margin:"12px 0"}}>
+                  <input type="checkbox" checked={portionConfirmed} disabled={locked} onChange={e=>setPortionConfirmed(e.target.checked)} />{" "}
+                  I have checked the serving and nutrition values against the amount I actually ate, and corrected them if needed.
+                </label>}
                 <button
                   type="button"
                   style={button}
-                  disabled={
-                    locked || !description.trim()
-                  }
+                  disabled={locked || !description.trim() || (adult && needsPortionConfirmation && !portionConfirmed)}
                   onClick={() =>
                     void write("meal", {
                       category,
