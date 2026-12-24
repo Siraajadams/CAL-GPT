@@ -12,6 +12,7 @@ import {
 } from "../_shared";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const kinds = [
   "new_gp",
@@ -19,40 +20,72 @@ const kinds = [
   "follow_up",
 ];
 
+// ============================================
+// CHECK PAYMENT STATUS
+// ============================================
+
 export async function GET(req: Request) {
+  let stage = "authentication";
+
   try {
     const a = await actor(req);
 
     if (!a) {
-      return reply({ error: "Sign in required" }, 401);
+      return reply(
+        { error: "Sign in required" },
+        401
+      );
     }
 
     const params = new URL(req.url).searchParams;
     const id = params.get("id");
     const patientId = params.get("patientId");
 
-    if (!uuid(id) && !uuid(patientId)) {
-      return reply({ error: "Invalid reference" }, 400);
+    if (
+      !uuid(patientId) ||
+      (id !== null && !uuid(id))
+    ) {
+      return reply(
+        { error: "Invalid consultation reference" },
+        400
+      );
     }
+
+    // Check payment mode independently.
+    // Do not require Stripe or CareScriber credentials
+    // merely to read payment status.
+
+    stage = "checkout mode";
+
+    const mode = process.env.CALGPT_CHECKOUT_MODE;
+
+    if (mode !== "live" && mode !== "test") {
+      return reply(
+        {
+          error:
+            "CALGPT_CHECKOUT_MODE must be exactly live or test.",
+        },
+        503
+      );
+    }
+
+    stage = "Supabase payment lookup";
 
     let q = admin()
       .from(TABLE)
       .select(
         "id,patient_id,payment_status,released_at,referral_code,consent_token,livemode,kind"
       )
-      .eq("user_id", a.user.id);
+      .eq("user_id", a.user.id)
+      .eq("patient_id", patientId);
 
-    if (uuid(patientId)) {
-      q = q.eq("patient_id", patientId);
-    }
-
-    if (uuid(id)) {
+    if (id) {
       q = q.eq("id", id);
     } else {
       q = q
         .is("released_at", null)
         .in("payment_status", ["pending", "paid"])
-        .eq("livemode", config().live)
+        .eq("livemode", mode === "live")
         .order("created_at", { ascending: false })
         .limit(1);
     }
@@ -60,8 +93,19 @@ export async function GET(req: Request) {
     const { data, error } = await q.maybeSingle();
 
     if (error) {
+      console.error(
+        "[CalGPT GET] Payment lookup failed",
+        {
+          code: error.code || "DATABASE_ERROR",
+        }
+      );
+
       return reply(
-        { error: "Consultation lookup failed" },
+        {
+          error:
+            "Supabase payment lookup failed: " +
+            (error.code || "DATABASE_ERROR"),
+        },
         503
       );
     }
@@ -82,23 +126,43 @@ export async function GET(req: Request) {
         : null,
       test: !data.livemode,
     });
+
   } catch {
+    console.error(
+      "[CalGPT GET] Failed at stage:",
+      stage
+    );
+
     return reply(
-      { error: "Unable to check payment status" },
+      {
+        error:
+          "Unable to check payment status. Failed at: " +
+          stage,
+      },
       503
     );
   }
 }
 
+// ============================================
+// CREATE STRIPE CHECKOUT
+// ============================================
+
 export async function POST(req: Request) {
+  let stage = "authentication";
+
   try {
     const a = await actor(req);
 
     if (!a) {
-      return reply({ error: "Sign in required" }, 401);
+      return reply(
+        { error: "Sign in required" },
+        401
+      );
     }
 
     const b = await req.json().catch(() => null);
+    const resume = b?.resume === true;
 
     if (
       !b ||
@@ -106,7 +170,7 @@ export async function POST(req: Request) {
       !uuid(b.requestId) ||
       !kinds.includes(b.kind) ||
       (
-        !b.resume &&
+        !resume &&
         (
           b.consent !== true ||
           typeof b.reason !== "string" ||
@@ -116,14 +180,25 @@ export async function POST(req: Request) {
       )
     ) {
       return reply(
-        { error: "Complete consultation details and consent" },
+        {
+          error:
+            "Complete consultation details and consent",
+        },
         400
       );
     }
 
+    // Full payment configuration remains mandatory.
+
+    stage = "Stripe and CareScriber configuration";
+
     const cfg = config();
 
-    // Retrieve authenticated patient profile.
+    // ============================================
+    // RETRIEVE AUTHENTICATED PATIENT
+    // ============================================
+
+    stage = "patient demographics";
 
     const { data: pdata, error: pe } =
       await a.client.rpc(
@@ -133,13 +208,15 @@ export async function POST(req: Request) {
 
     const p = Array.isArray(pdata?.profiles)
       ? pdata.profiles.find(
-          (v: { id: string }) => v.id === b.patientId
+          (v: { id: string }) =>
+            v.id === b.patientId
         )
       : null;
 
     if (
       pe ||
       !p ||
+      !Number.isFinite(Number(p.age)) ||
       Number(p.age) < 18 ||
       p.guardian_name ||
       !a.user.email
@@ -150,13 +227,20 @@ export async function POST(req: Request) {
       );
     }
 
+    // ============================================
+    // EXISTING PAYMENT RECORD
+    // ============================================
+
+    stage = "existing payment lookup";
+
     const db = admin();
 
-    const { data: prior, error: priorErr } = await db
-      .from(TABLE)
-      .select("*")
-      .eq("id", b.requestId)
-      .maybeSingle();
+    const { data: prior, error: priorErr } =
+      await db
+        .from(TABLE)
+        .select("*")
+        .eq("id", b.requestId)
+        .maybeSingle();
 
     if (priorErr) throw priorErr;
 
@@ -176,17 +260,21 @@ export async function POST(req: Request) {
       );
     }
 
-    // Create consultation payment record.
+    // ============================================
+    // CREATE CONSULTATION PAYMENT RECORD
+    // ============================================
 
     if (!row) {
-      if (b.resume) {
+      if (resume) {
         return reply(
           { error: "Pending consultation not found" },
           404
         );
       }
 
-      const name = String(p.full_name || "").trim();
+      const name = String(
+        p.full_name || ""
+      ).trim();
 
       if (!name) {
         return reply(
@@ -214,23 +302,32 @@ export async function POST(req: Request) {
             email: "test@example.invalid",
           };
 
+      stage = "payment record creation";
+
       const { data, error } = await db
         .from(TABLE)
         .insert({
           id: b.requestId,
           user_id: a.user.id,
           patient_id: b.patientId,
+
           referral_code:
             "CG-" + randomUUID().toUpperCase(),
+
           consent_token: String(
             randomInt(100000, 1000000)
           ),
+
           consent_version: "gp-referral-v1",
+
           patient_snapshot: snapshot,
+
           kind: b.kind,
+
           reason: cfg.live
             ? b.reason.trim()
             : "Fictional test consultation",
+
           livemode: cfg.live,
         })
         .select("*")
@@ -253,7 +350,9 @@ export async function POST(req: Request) {
       row = data;
     }
 
-    // Prevent duplicate payments.
+    // ============================================
+    // PREVENT DUPLICATE PAYMENTS
+    // ============================================
 
     if (row.payment_status !== "pending") {
       return reply(
@@ -266,6 +365,8 @@ export async function POST(req: Request) {
     }
 
     if (row.stripe_session_id) {
+      stage = "existing Stripe session";
+
       const existing =
         await cfg.stripe.checkout.sessions.retrieve(
           row.stripe_session_id
@@ -304,7 +405,11 @@ export async function POST(req: Request) {
       );
     }
 
-    // Create Stripe Checkout — R250.
+    // ============================================
+    // STRIPE CHECKOUT — R250
+    // ============================================
+
+    stage = "Stripe checkout session creation";
 
     const session =
       await cfg.stripe.checkout.sessions.create(
@@ -317,11 +422,15 @@ export async function POST(req: Request) {
             {
               price_data: {
                 currency: "zar",
+
                 unit_amount: AMOUNT,
+
                 product_data: {
-                  name: "CalGPT Virtual GP Consultation",
+                  name:
+                    "CalGPT Virtual GP Consultation",
                 },
               },
+
               quantity: 1,
             },
           ],
@@ -343,6 +452,7 @@ export async function POST(req: Request) {
             "/account?payment=cancelled&consultation_id=" +
             row.id,
         },
+
         {
           idempotencyKey: "calgpt-" + row.id,
         }
@@ -352,7 +462,11 @@ export async function POST(req: Request) {
       throw Error("No checkout URL");
     }
 
-    // Save Stripe session reference.
+    // ============================================
+    // SAVE STRIPE SESSION REFERENCE
+    // ============================================
+
+    stage = "saving Stripe session reference";
 
     const { error: saveErr } = await db
       .from(TABLE)
@@ -371,10 +485,17 @@ export async function POST(req: Request) {
     });
 
   } catch {
+    console.error(
+      "[CalGPT POST] Failed at stage:",
+      stage
+    );
+
     return reply(
       {
         error:
-          "Checkout unavailable. Check server configuration. Do not submit another payment if charged.",
+          "Checkout unavailable at: " +
+          stage +
+          ". Do not submit another payment if charged.",
       },
       503
     );
