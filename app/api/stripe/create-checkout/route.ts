@@ -1,4 +1,3 @@
-
 import { randomInt, randomUUID } from "node:crypto";
 
 import {
@@ -50,10 +49,6 @@ export async function GET(req: Request) {
         400
       );
     }
-
-    // Check payment mode independently.
-    // Do not require Stripe or CareScriber credentials
-    // merely to read payment status.
 
     stage = "checkout mode";
 
@@ -116,14 +111,19 @@ export async function GET(req: Request) {
 
     return reply({
       id: data.id,
+
       status: data.released_at
         ? "referred"
         : data.payment_status,
+
       kind: data.kind,
+
       reference: data.referral_code,
+
       consentToken: data.released_at
         ? data.consent_token
         : null,
+
       test: !data.livemode,
     });
 
@@ -162,6 +162,7 @@ export async function POST(req: Request) {
     }
 
     const b = await req.json().catch(() => null);
+
     const resume = b?.resume === true;
 
     if (
@@ -188,62 +189,61 @@ export async function POST(req: Request) {
       );
     }
 
-    // Full payment configuration remains mandatory.
+    // ============================================
+    // STRIPE AND CARESCRIBER CONFIGURATION
+    // ============================================
 
     stage = "Stripe and CareScriber configuration";
 
-    
-let cfg: ReturnType<typeof config>;
+    let cfg: ReturnType<typeof config>;
 
-try {
-  cfg = config();
+    try {
+      cfg = config();
 
-} catch (error: unknown) {
-  const message =
-    error instanceof Error
-      ? error.message
-      : "";
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "";
 
-  const allowedMessages = [
-    "Invalid checkout mode",
-    "Stripe key/mode mismatch",
-    "Invalid CareScriber endpoint",
-    "Use a separate CareScriber sandbox receiver for test payments",
-    "CareScriber production receiver has not been verified",
-    "Invalid CalGPT application URL",
-  ];
+      const allowedMessages = [
+        "Invalid checkout mode",
+        "Stripe key/mode mismatch",
+        "Invalid CareScriber endpoint",
+        "Use a separate CareScriber sandbox receiver for test payments",
+        "CareScriber production receiver has not been verified",
+        "Invalid CalGPT application URL",
+      ];
 
-  const allowedVariables = [
-    "CALGPT_CHECKOUT_MODE",
-    "STRIPE_SECRET_KEY",
-    "STRIPE_WEBHOOK_SECRET",
-    "CARESCRIBER_API_URL",
-    "CARESCRIBER_API_SECRET",
-    "CALGPT_APP_URL",
-  ];
+      const allowedVariables = [
+        "CALGPT_CHECKOUT_MODE",
+        "STRIPE_SECRET_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "CARESCRIBER_API_URL",
+        "CARESCRIBER_API_SECRET",
+        "CALGPT_APP_URL",
+      ];
 
-  const safeMessage =
-    allowedMessages.includes(message) ||
-    allowedVariables.some(
-      name =>
-        message === "Missing configuration: " + name
-    )
-      ? message
-      : "Invalid Stripe or CareScriber configuration.";
+      const safeMessage =
+        allowedMessages.includes(message) ||
+        allowedVariables.some(
+          name =>
+            message ===
+            "Missing configuration: " + name
+        )
+          ? message
+          : "Invalid Stripe or CareScriber configuration.";
 
-  console.error(
-    "[CalGPT configuration]",
-    safeMessage
-  );
+      console.error(
+        "[CalGPT configuration]",
+        safeMessage
+      );
 
-  return reply(
-    {
-      error: safeMessage,
-    },
-    503
-  );
-}
-
+      return reply(
+        { error: safeMessage },
+        503
+      );
+    }
 
     // ============================================
     // RETRIEVE AUTHENTICATED PATIENT
@@ -339,10 +339,12 @@ try {
             full_name: name,
             dob: p.dob,
             gender: p.gender,
+
             mobile:
               String(p.dial_code || "") +
               " " +
               String(p.mobile || ""),
+
             email: a.user.email,
           }
         : {
@@ -359,7 +361,9 @@ try {
         .from(TABLE)
         .insert({
           id: b.requestId,
+
           user_id: a.user.id,
+
           patient_id: b.patientId,
 
           referral_code:
@@ -415,16 +419,25 @@ try {
       );
     }
 
+    // ============================================
+    // CHECK EXISTING STRIPE SESSION
+    // ============================================
+
     if (row.stripe_session_id) {
       stage = "existing Stripe session";
 
-      const existing =
+      let existing =
         await cfg.stripe.checkout.sessions.retrieve(
           row.stripe_session_id
         );
 
+      // Resume only an open, unpaid checkout
+      // that already supports promotion codes.
+
       if (
         existing.status === "open" &&
+        existing.payment_status === "unpaid" &&
+        existing.allow_promotion_codes === true &&
         existing.url
       ) {
         return reply({
@@ -434,14 +447,73 @@ try {
         });
       }
 
+      // Expire old unpaid checkout sessions
+      // that do not support promotion codes.
+
+      if (
+        existing.status === "open" &&
+        existing.payment_status === "unpaid" &&
+        existing.allow_promotion_codes !== true
+      ) {
+        stage = "expiring old Stripe session";
+
+        try {
+          existing =
+            await cfg.stripe.checkout.sessions.expire(
+              existing.id
+            );
+
+        } catch {
+          existing =
+            await cfg.stripe.checkout.sessions.retrieve(
+              existing.id
+            );
+        }
+      }
+
+      // Mark expired sessions in Supabase.
+      // Never delete existing payment records.
+
+      if (
+        existing.status === "expired" &&
+        existing.payment_status === "unpaid"
+      ) {
+        stage = "updating expired checkout";
+
+        const { error } = await db
+          .from(TABLE)
+          .update({
+            payment_status: "expired",
+          })
+          .eq("id", row.id)
+          .eq("stripe_session_id", existing.id)
+          .eq("payment_status", "pending");
+
+        if (error) throw error;
+
+        return reply(
+          {
+            status: "expired",
+
+            error:
+              "Old unpaid checkout expired. Refresh payment status and start a new consultation checkout.",
+          },
+          409
+        );
+      }
+
+      // Do not reopen completed or paid sessions.
+
       return reply(
         {
           error:
-            "This checkout has ended. Check payment status before starting another.",
+            "Checkout cannot be resumed. Refresh payment status. Do not pay again if charged.",
         },
         409
       );
     }
+
+    // Prevent unsafe reuse of old idempotency keys.
 
     if (
       Date.now() - Date.parse(row.created_at) >
@@ -457,7 +529,8 @@ try {
     }
 
     // ============================================
-    // STRIPE CHECKOUT — R250
+    // CREATE STRIPE CHECKOUT — R250
+    // WITH PROMOTION CODE SUPPORT
     // ============================================
 
     stage = "Stripe checkout session creation";
@@ -467,9 +540,11 @@ try {
         {
           mode: "payment",
 
-allow_promotion_codes: true,
+          // ENABLE COUPON FIELD
 
-payment_method_types: ["card"],
+          allow_promotion_codes: true,
+
+          payment_method_types: ["card"],
 
           line_items: [
             {
@@ -490,6 +565,7 @@ payment_method_types: ["card"],
 
           metadata: {
             source: "calgpt",
+
             referral_id: row.id,
           },
 
@@ -531,9 +607,15 @@ payment_method_types: ["card"],
 
     if (saveErr) throw saveErr;
 
+    // ============================================
+    // REDIRECT PATIENT TO STRIPE
+    // ============================================
+
     return reply({
       url: session.url,
+
       id: row.id,
+
       test: !cfg.live,
     });
 
