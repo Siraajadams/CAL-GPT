@@ -97,6 +97,7 @@ export async function POST(req: Request) {
 
     if (
       referral.livemode !== cfg.live ||
+      session.livemode !== cfg.live ||
       referral.stripe_session_id !== session.id ||
       session.client_reference_id !== id ||
       session.mode !== "payment"
@@ -123,23 +124,54 @@ export async function POST(req: Request) {
       return reply({ received: true });
     }
 
-    // Only release fully paid consultations
+    // Only release confirmed paid consultations
 
     if (session.payment_status !== "paid") {
       return reply({ received: true });
     }
 
-    // Verify R250 payment amount and currency
+    // Verify original consultation price and
+    // Stripe-authorized promotion code discounts.
+
+    const subtotal = session.amount_subtotal;
+    const total = session.amount_total;
+
+    const discount =
+      session.total_details?.amount_discount ?? 0;
+
+    const tax =
+      session.total_details?.amount_tax ?? 0;
+
+    const shipping =
+      session.total_details?.amount_shipping ?? 0;
 
     if (
-      session.amount_total !== AMOUNT ||
-      session.currency !== "zar"
+      session.currency !== "zar" ||
+      subtotal !== AMOUNT ||
+      typeof total !== "number" ||
+      !Number.isInteger(total) ||
+      !Number.isInteger(discount) ||
+      discount < 0 ||
+      discount >= AMOUNT ||
+      total <= 0 ||
+      total > AMOUNT ||
+      tax !== 0 ||
+      shipping !== 0 ||
+      total !== AMOUNT - discount
     ) {
       return reply(
-        { error: "Amount or currency mismatch" },
+        {
+          error:
+            "Invalid consultation amount or discount",
+        },
         409
       );
     }
+
+    // Actual consultation amount paid in Rand
+
+    const amountPaid = total / 100;
+    const discountAmount = discount / 100;
 
     const paymentIntent =
       typeof session.payment_intent === "string"
@@ -148,6 +180,26 @@ export async function POST(req: Request) {
 
     if (!paymentIntent) {
       throw new Error("Missing payment intent");
+    }
+
+    // Verify actual payment received by Stripe
+
+    const verifiedPayment =
+      await cfg.stripe.paymentIntents.retrieve(
+        paymentIntent
+      );
+
+    if (
+      verifiedPayment.status !== "succeeded" ||
+      verifiedPayment.currency !== "zar" ||
+      verifiedPayment.livemode !== cfg.live ||
+      verifiedPayment.amount !== total ||
+      verifiedPayment.amount_received !== total
+    ) {
+      return reply(
+        { error: "Payment verification failed" },
+        409
+      );
     }
 
     if (referral.payment_status === "expired") {
@@ -232,7 +284,9 @@ export async function POST(req: Request) {
       const patient = referral.patient_snapshot;
 
       const [firstName, ...surnameParts] =
-        String(patient.full_name).split(/\s+/);
+        String(patient.full_name)
+          .trim()
+          .split(/\s+/);
 
       const surname = surnameParts.join(" ");
 
@@ -274,7 +328,9 @@ export async function POST(req: Request) {
           ": " +
           referral.reason,
 
-        consultationFee: 250,
+        // Send actual discounted amount paid
+
+        consultationFee: amountPaid,
         currency: "ZAR",
 
         paymentStatus: "paid",
@@ -289,7 +345,7 @@ export async function POST(req: Request) {
         test: !cfg.live,
       };
 
-      // Submit paid referral to CareScriber
+      // Submit verified paid referral to CareScriber
 
       const response = await fetch(
         cfg.endpoint,
@@ -367,6 +423,10 @@ export async function POST(req: Request) {
       received: true,
       paymentStatus: "paid",
       released: true,
+      originalAmount: AMOUNT / 100,
+      discountAmount,
+      amountPaid,
+      currency: "ZAR",
     });
 
   } catch {
