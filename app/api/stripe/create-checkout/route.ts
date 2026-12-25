@@ -467,7 +467,9 @@ try {
         {
           mode: "payment",
 
-          payment_method_types: ["card"],
+allow_promotion_codes: true,
+
+payment_method_types: ["card"],
 
           line_items: [
             {
