@@ -49,13 +49,22 @@ export function config() {
 
   const key = env("STRIPE_SECRET_KEY");
 
-  if (
-    !key.startsWith(
-      mode === "live" ? "sk_live_" : "sk_test_"
-    )
-  ) {
+  // Support standard and restricted Stripe API keys.
+  // Live keys must only be used in live mode.
+  // Test keys must only be used in test mode.
+
+  const validStripeKey =
+    mode === "live"
+      ? key.startsWith("sk_live_") ||
+        key.startsWith("rk_live_")
+      : key.startsWith("sk_test_") ||
+        key.startsWith("rk_test_");
+
+  if (!validStripeKey) {
     throw new Error("Stripe key/mode mismatch");
   }
+
+  // Validate CareScriber endpoint
 
   const endpoint = new URL(
     env("CARESCRIBER_API_URL")
@@ -69,6 +78,8 @@ export function config() {
     throw new Error("Invalid CareScriber endpoint");
   }
 
+  // Prevent test referrals reaching production
+
   if (
     mode === "test" &&
     /(^|\.)carescriber\.com$/i.test(endpoint.hostname)
@@ -77,6 +88,8 @@ export function config() {
       "Use a separate CareScriber sandbox receiver for test payments"
     );
   }
+
+  // Verify production receiver readiness
 
   if (
     mode === "live" &&
@@ -87,6 +100,8 @@ export function config() {
     );
   }
 
+  // Validate CalGPT application URL
+
   const origin = new URL(
     env("CALGPT_APP_URL")
   );
@@ -94,6 +109,8 @@ export function config() {
   if (origin.protocol !== "https:") {
     throw new Error("Invalid CalGPT application URL");
   }
+
+  // Return server-side configuration
 
   return {
     live: mode === "live",
