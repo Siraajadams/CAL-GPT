@@ -192,7 +192,58 @@ export async function POST(req: Request) {
 
     stage = "Stripe and CareScriber configuration";
 
-    const cfg = config();
+    
+let cfg: ReturnType<typeof config>;
+
+try {
+  cfg = config();
+
+} catch (error: unknown) {
+  const message =
+    error instanceof Error
+      ? error.message
+      : "";
+
+  const allowedMessages = [
+    "Invalid checkout mode",
+    "Stripe key/mode mismatch",
+    "Invalid CareScriber endpoint",
+    "Use a separate CareScriber sandbox receiver for test payments",
+    "CareScriber production receiver has not been verified",
+    "Invalid CalGPT application URL",
+  ];
+
+  const allowedVariables = [
+    "CALGPT_CHECKOUT_MODE",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "CARESCRIBER_API_URL",
+    "CARESCRIBER_API_SECRET",
+    "CALGPT_APP_URL",
+  ];
+
+  const safeMessage =
+    allowedMessages.includes(message) ||
+    allowedVariables.some(
+      name =>
+        message === "Missing configuration: " + name
+    )
+      ? message
+      : "Invalid Stripe or CareScriber configuration.";
+
+  console.error(
+    "[CalGPT configuration]",
+    safeMessage
+  );
+
+  return reply(
+    {
+      error: safeMessage,
+    },
+    503
+  );
+}
+
 
     // ============================================
     // RETRIEVE AUTHENTICATED PATIENT
