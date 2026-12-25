@@ -1,4 +1,3 @@
-
 import { randomUUID } from "node:crypto";
 import type Stripe from "stripe";
 
@@ -25,8 +24,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // Verify Stripe webhook signature
-
   let event: Stripe.Event;
 
   try {
@@ -47,8 +44,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // Verify Stripe environment
-
   if (event.livemode !== cfg.live) {
     return reply(
       { error: "Wrong Stripe mode" },
@@ -66,6 +61,8 @@ export async function POST(req: Request) {
     return reply({ received: true });
   }
 
+  let stage = "session_validation";
+
   try {
     const session =
       event.data.object as Stripe.Checkout.Session;
@@ -81,7 +78,7 @@ export async function POST(req: Request) {
 
     const db = admin();
 
-    // Retrieve existing CalGPT consultation
+    stage = "referral_lookup";
 
     const { data: referral, error } = await db
       .from(TABLE)
@@ -93,11 +90,8 @@ export async function POST(req: Request) {
       throw new Error("Missing referral");
     }
 
-    // Verify Stripe session reference
-
     if (
       referral.livemode !== cfg.live ||
-      session.livemode !== cfg.live ||
       referral.stripe_session_id !== session.id ||
       session.client_reference_id !== id ||
       session.mode !== "payment"
@@ -107,8 +101,6 @@ export async function POST(req: Request) {
         409
       );
     }
-
-    // Handle expired checkout
 
     if (event.type === "checkout.session.expired") {
       const { error: expireError } = await db
@@ -124,14 +116,16 @@ export async function POST(req: Request) {
       return reply({ received: true });
     }
 
-    // Only release confirmed paid consultations
+    // Validate the completed Stripe checkout.
 
-    if (session.payment_status !== "paid") {
-      return reply({ received: true });
+    stage = "payment_validation";
+
+    if (session.status !== "complete") {
+      return reply(
+        { error: "Checkout not complete" },
+        409
+      );
     }
-
-    // Verify original consultation price and
-    // Stripe-authorized promotion code discounts.
 
     const subtotal = session.amount_subtotal;
     const total = session.amount_total;
@@ -146,61 +140,74 @@ export async function POST(req: Request) {
       session.total_details?.amount_shipping ?? 0;
 
     if (
-      session.currency !== "zar" ||
       subtotal !== AMOUNT ||
-      typeof total !== "number" ||
+      referral.amount_minor !== AMOUNT ||
+      session.currency !== "zar" ||
+      total === null ||
       !Number.isInteger(total) ||
       !Number.isInteger(discount) ||
+      total < 0 ||
       discount < 0 ||
-      discount >= AMOUNT ||
-      total <= 0 ||
-      total > AMOUNT ||
+      discount > AMOUNT ||
       tax !== 0 ||
       shipping !== 0 ||
-      total !== AMOUNT - discount
+      total !== subtotal - discount
     ) {
       return reply(
-        {
-          error:
-            "Invalid consultation amount or discount",
-        },
+        { error: "Amount or currency mismatch" },
         409
       );
     }
 
-    // Actual consultation amount paid in Rand
+    // Extract the Stripe promotion code.
 
-    const amountPaid = total / 100;
-    const discountAmount = discount / 100;
+    const promotion =
+      session.discounts?.[0]?.promotion_code;
+
+    const promotionCodeId =
+      typeof promotion === "string"
+        ? promotion
+        : promotion?.id ?? null;
+
+    const fullDiscount =
+      total === 0 &&
+      discount === AMOUNT &&
+      Boolean(promotionCodeId);
+
+    // A fully discounted consultation may have
+    // no payment intent.
 
     const paymentIntent =
       typeof session.payment_intent === "string"
         ? session.payment_intent
-        : session.payment_intent?.id;
+        : session.payment_intent?.id ?? null;
 
-    if (!paymentIntent) {
-      throw new Error("Missing payment intent");
+    if (fullDiscount) {
+      if (
+        session.payment_status !== "paid" &&
+        session.payment_status !==
+          "no_payment_required"
+      ) {
+        return reply({ received: true });
+      }
+    } else {
+      if (session.payment_status !== "paid") {
+        return reply({ received: true });
+      }
+
+      if (total <= 0 || !paymentIntent) {
+        return reply(
+          { error: "Invalid payment settlement" },
+          409
+        );
+      }
     }
 
-    // Verify actual payment received by Stripe
-
-    const verifiedPayment =
-      await cfg.stripe.paymentIntents.retrieve(
-        paymentIntent
-      );
-
-    if (
-      verifiedPayment.status !== "succeeded" ||
-      verifiedPayment.currency !== "zar" ||
-      verifiedPayment.livemode !== cfg.live ||
-      verifiedPayment.amount !== total ||
-      verifiedPayment.amount_received !== total
-    ) {
-      return reply(
-        { error: "Payment verification failed" },
-        409
-      );
-    }
+    const settlementType = fullDiscount
+      ? "full_discount"
+      : discount > 0
+        ? "partial_discount"
+        : "card_payment";
 
     if (referral.payment_status === "expired") {
       return reply(
@@ -212,8 +219,6 @@ export async function POST(req: Request) {
       );
     }
 
-    // Prevent duplicate CareScriber referrals
-
     if (referral.released_at) {
       return reply({
         received: true,
@@ -223,23 +228,44 @@ export async function POST(req: Request) {
 
     const paidAt =
       referral.paid_at ||
-      new Date().toISOString();
+      new Date(event.created * 1000).toISOString();
 
-    // Record successful payment
+    // Record the actual Stripe settlement.
 
-    const { error: paymentError } = await db
+    stage = "record_payment";
+
+    const {
+      data: updated,
+      error: paymentError,
+    } = await db
       .from(TABLE)
       .update({
         payment_status: "paid",
         stripe_payment_intent_id: paymentIntent,
+        amount_paid_minor: total,
+        discount_minor: discount,
+        stripe_promotion_code_id: promotionCodeId,
+        settlement_type: settlementType,
         paid_at: paidAt,
       })
       .eq("id", id)
-      .in("payment_status", ["pending", "paid"]);
+      .eq("stripe_session_id", session.id)
+      .in("payment_status", ["pending", "paid"])
+      .select("id")
+      .maybeSingle();
 
     if (paymentError) throw paymentError;
 
-    // Claim referral to prevent concurrent delivery
+    if (!updated) {
+      return reply(
+        { error: "Payment state changed; retry" },
+        503
+      );
+    }
+
+    // Prevent concurrent referral delivery.
+
+    stage = "claim_referral";
 
     const claim = randomUUID();
 
@@ -247,28 +273,43 @@ export async function POST(req: Request) {
       Date.now() - 5 * 60000
     ).toISOString();
 
-    const { data: claimed, error: claimError } =
-      await db
-        .from(TABLE)
-        .update({
-          release_claim: claim,
-          release_claim_at:
-            new Date().toISOString(),
-        })
-        .eq("id", id)
-        .eq("payment_status", "paid")
-        .eq("stripe_session_id", session.id)
-        .is("released_at", null)
-        .or(
-          "release_claim.is.null,release_claim_at.lt." +
-            stale
-        )
-        .select("id")
-        .maybeSingle();
+    const {
+      data: claimed,
+      error: claimError,
+    } = await db
+      .from(TABLE)
+      .update({
+        release_claim: claim,
+        release_claim_at:
+          new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("payment_status", "paid")
+      .eq("stripe_session_id", session.id)
+      .is("released_at", null)
+      .or(
+        "release_claim.is.null,release_claim_at.lt." +
+          stale
+      )
+      .select("id")
+      .maybeSingle();
 
     if (claimError) throw claimError;
 
     if (!claimed) {
+      const { data: current } = await db
+        .from(TABLE)
+        .select("released_at")
+        .eq("id", id)
+        .single();
+
+      if (current?.released_at) {
+        return reply({
+          received: true,
+          alreadyReleased: true,
+        });
+      }
+
       return reply(
         {
           error:
@@ -279,9 +320,19 @@ export async function POST(req: Request) {
     }
 
     try {
-      // Retrieve stored patient demographics
+      stage = "prepare_referral";
 
       const patient = referral.patient_snapshot;
+
+      if (
+        !patient ||
+        !patient.full_name ||
+        !referral.consent_at
+      ) {
+        throw new Error(
+          "Missing patient or consent information"
+        );
+      }
 
       const [firstName, ...surnameParts] =
         String(patient.full_name)
@@ -303,8 +354,6 @@ export async function POST(req: Request) {
       const consultationType =
         consultationTypes[referral.kind] ||
         "GP consultation";
-
-      // Prepare referral for CareScriber inbox
 
       const payload = {
         referralCode: referral.referral_code,
@@ -328,9 +377,13 @@ export async function POST(req: Request) {
           ": " +
           referral.reason,
 
-        // Send actual discounted amount paid
+        consultationFee: AMOUNT / 100,
 
-        consultationFee: amountPaid,
+        amountPaid: total / 100,
+        discountAmount: discount / 100,
+        settlementType,
+        stripePromotionCodeId: promotionCodeId,
+
         currency: "ZAR",
 
         paymentStatus: "paid",
@@ -339,13 +392,16 @@ export async function POST(req: Request) {
 
         stripeSessionId: session.id,
         stripePaymentIntentId: paymentIntent,
+
         paidAt,
 
         source: "calgpt",
         test: !cfg.live,
       };
 
-      // Submit verified paid referral to CareScriber
+      // Deliver the settled consultation.
+
+      stage = "carescriber_delivery";
 
       const response = await fetch(
         cfg.endpoint,
@@ -380,14 +436,24 @@ export async function POST(req: Request) {
         !response.ok ||
         result?.success !== true
       ) {
+        console.error(
+          "CareScriber delivery failed",
+          { status: response.status }
+        );
+
         throw new Error(
           "CareScriber did not confirm referral"
         );
       }
 
-      // Confirm successful referral delivery
+      // Record successful inbox delivery.
 
-      const { error: releaseError } = await db
+      stage = "confirm_release";
+
+      const {
+        data: released,
+        error: releaseError,
+      } = await db
         .from(TABLE)
         .update({
           released_at:
@@ -400,13 +466,17 @@ export async function POST(req: Request) {
           release_claim_at: null,
         })
         .eq("id", id)
-        .eq("release_claim", claim);
+        .eq("release_claim", claim)
+        .select("id")
+        .maybeSingle();
 
       if (releaseError) throw releaseError;
 
-    } catch (err) {
-      // Release claim to allow Stripe webhook retry
+      if (!released) {
+        throw new Error("Release claim lost");
+      }
 
+    } catch (err) {
       await db
         .from(TABLE)
         .update({
@@ -422,18 +492,23 @@ export async function POST(req: Request) {
     return reply({
       received: true,
       paymentStatus: "paid",
+      settlementType,
+      amountPaid: total / 100,
+      discount: discount / 100,
       released: true,
-      originalAmount: AMOUNT / 100,
-      discountAmount,
-      amountPaid,
-      currency: "ZAR",
     });
 
   } catch {
+    console.error(
+      "CalGPT webhook processing failed",
+      { stage, eventId: event.id }
+    );
+
     return reply(
       {
         error:
           "Payment/referral processing requires retry",
+        stage,
       },
       503
     );
