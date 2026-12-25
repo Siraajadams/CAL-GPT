@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type Patient = {
@@ -384,7 +384,9 @@ function PatientDashboardForPatient({
   const [checkoutStatus, setCheckoutStatus] = useState<CheckoutStatus | null>(null);
   const [consultReason, setConsultReason] = useState("");
   const [clinicalConsent, setClinicalConsent] = useState(false);
-  const [requestId, setRequestId] = useState("");
+  const requestIdRef = useRef("");
+  const checkoutInFlight = useRef(false);
+  const statusInFlight = useRef(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [checkingPayment, setCheckingPayment] = useState(false);
   const [startingPayment, setStartingPayment] = useState(false);
@@ -395,28 +397,38 @@ function PatientDashboardForPatient({
     return { "Content-Type": "application/json", Authorization: "Bearer " + data.session.access_token };
   }
 
+  async function fetchCheckoutStatus(id?: string): Promise<CheckoutStatus> {
+    const params = new URLSearchParams({ patientId: patient.id });
+    if (id) params.set("id", id);
+    const response = await fetch("/api/stripe/create-checkout?" + params, {
+      headers: await checkoutHeaders(),
+      cache: "no-store",
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !result || !["none", "pending", "paid", "referred", "expired"].includes(result.status)) {
+      throw Error(result?.error || "Payment status unavailable (HTTP " + response.status + "). Check the Stripe API deployment.");
+    }
+    if (id && result.status === "none") {
+      throw Error("Payment reference not found. If you paid, contact support before paying again.");
+    }
+    if (result.status !== "none" && typeof result.id !== "string") {
+      throw Error("Invalid payment status response. Contact support before paying.");
+    }
+    return result as CheckoutStatus;
+  }
+
   async function refreshCheckout(id?: string) {
-    if (!adult) return;
+    if (!adult || statusInFlight.current || checkoutInFlight.current) return;
+    statusInFlight.current = true;
     setCheckingPayment(true);
     setCheckoutError("");
     setCheckoutStatus(null);
     try {
-      const params = new URLSearchParams({ patientId: patient.id });
-      if (id) params.set("id", id);
-      const response = await fetch("/api/stripe/create-checkout?" + params, {
-        headers: await checkoutHeaders(), cache: "no-store",
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result || !["none", "pending", "paid", "referred", "expired"].includes(result.status)) {
-        throw Error(result?.error || "Payment status unavailable. Check the Stripe API deployment.");
-      }
-      if (id && result.status === "none") {
-        throw Error("Payment reference not found. If you paid, contact support before paying again.");
-      }
-      setCheckoutStatus(result as CheckoutStatus);
+      setCheckoutStatus(await fetchCheckoutStatus(id));
     } catch (e) {
       setCheckoutError(e instanceof Error ? e.message : "Unable to verify payment status.");
     } finally {
+      statusInFlight.current = false;
       setCheckingPayment(false);
     }
   }
@@ -426,35 +438,112 @@ function PatientDashboardForPatient({
     return params.get("consultation_id") || undefined;
   }
 
+  function createCheckoutRequestId(): string {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
+      throw Error("Secure checkout requires a modern browser. Open CalGPT in Chrome or Safari.");
+    }
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
+    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" +
+      hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+  }
+
   async function startCheckout(resume = false) {
-    if (!adult || startingPayment || checkingPayment || locked) return;
-    if (resume ? checkoutStatus?.status !== "pending" : checkoutStatus?.status !== "none" || !clinicalConsent || !consultReason.trim()) return;
-    const id = resume ? checkoutStatus?.id : requestId || crypto.randomUUID();
-    if (!id) return;
-    setRequestId(id);
-    setStartingPayment(true);
+    if (checkoutInFlight.current || statusInFlight.current) return;
     setCheckoutError("");
+
+    if (!adult) {
+      setCheckoutError("Adult patient access is required.");
+      return;
+    }
+    if (locked) {
+      setCheckoutError("Please wait for the current patient operation to finish.");
+      return;
+    }
+    if (!resume && (!consultReason.trim() || !clinicalConsent)) {
+      setCheckoutError("Enter the consultation reason and tick the consent checkbox before paying.");
+      return;
+    }
+
+    checkoutInFlight.current = true;
+    setStartingPayment(true);
+    let submitted = false;
+    let navigating = false;
+
     try {
+      // Always verify the current server ledger before creating or resuming a checkout.
+      const current = await fetchCheckoutStatus(
+        returnReference() || (resume ? checkoutStatus?.id : undefined)
+      );
+      setCheckoutStatus(current);
+
+      if (current.status === "paid" || current.status === "referred") {
+        throw Error("Payment has already been confirmed. Do not pay again.");
+      }
+      if (current.status === "expired") {
+        throw Error("This checkout has expired. Use Start new checkout.");
+      }
+      if (!resume && current.status === "pending") {
+        throw Error("An existing checkout was found. Use Resume Stripe checkout.");
+      }
+      if (resume && (current.status !== "pending" || !current.id)) {
+        throw Error("No pending checkout was found. Refresh payment status first.");
+      }
+
+      const id = resume ? current.id : requestIdRef.current || createCheckoutRequestId();
+      if (!id) throw Error("Unable to create a consultation reference.");
+      requestIdRef.current = id;
+
+      const headers = await checkoutHeaders();
+      submitted = true;
       const response = await fetch("/api/stripe/create-checkout", {
-        method: "POST", headers: await checkoutHeaders(),
-        body: JSON.stringify({ patientId: patient.id, requestId: id,
-          kind: resume ? checkoutStatus?.kind || kind : kind,
-          reason: consultReason.trim(), consent: clinicalConsent, resume }),
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          patientId: patient.id,
+          requestId: id,
+          kind: resume ? current.kind || kind : kind,
+          reason: consultReason.trim(),
+          consent: clinicalConsent,
+          resume,
+        }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || typeof result?.url !== "string") {
-        throw Error(result?.error || "Unable to open Stripe Checkout.");
+        throw Error(result?.error || "Unable to open Stripe Checkout (HTTP " + response.status + ").");
       }
+
       const url = new URL(result.url);
-      if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || url.username || url.password) throw Error("Invalid Stripe Checkout URL.");
+      if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || url.username || url.password) {
+        throw Error("Invalid Stripe Checkout URL.");
+      }
       window.location.assign(url.href);
-      // Keep payment controls locked while navigating away.
+      navigating = true;
     } catch (e) {
-      setStartingPayment(false);
-      // A checkout may have been created even if the response was lost.
-      // Check the server ledger before allowing another attempt.
-      await refreshCheckout();
-      setCheckoutError(e instanceof Error ? e.message : "Checkout unavailable. Check your payment before retrying.");
+      const message = e instanceof Error ? e.message : "Checkout unavailable.";
+      if (submitted) {
+        // A session might exist even when the response failed. Never start
+        // another payment without checking the server ledger first.
+        try {
+          setCheckoutStatus(await fetchCheckoutStatus(returnReference()));
+          setCheckoutError(message);
+        } catch {
+          setCheckoutStatus(null);
+          setCheckoutError(message + " Payment status could not be verified. If charged, contact support before retrying.");
+        }
+      } else {
+        setCheckoutError(message);
+      }
+    } finally {
+      if (!navigating) {
+        checkoutInFlight.current = false;
+        setStartingPayment(false);
+      }
     }
   }
 
@@ -463,7 +552,7 @@ function PatientDashboardForPatient({
     url.searchParams.delete("payment");
     url.searchParams.delete("consultation_id");
     window.history.replaceState(window.history.state, "", url);
-    setRequestId("");
+    requestIdRef.current = "";
     setConsultReason("");
     setClinicalConsent(false);
     void refreshCheckout();
@@ -1194,7 +1283,7 @@ function PatientDashboardForPatient({
             background: "#DCF9A3",
             color: "#153E37",
           }}
-          disabled={locked}
+          disabled={locked || startingPayment || checkingPayment}
           onClick={() => {
             setScreen("consultation");
             if (adult) void refreshCheckout(returnReference() || checkoutStatus?.id);
@@ -1228,7 +1317,7 @@ function PatientDashboardForPatient({
           <button
             key={id}
             type="button"
-            disabled={locked}
+            disabled={locked || startingPayment}
             onClick={() => setScreen(id)}
             aria-current={
               screen === id ? "page" : undefined
@@ -1326,8 +1415,17 @@ function PatientDashboardForPatient({
                     <input type="checkbox" checked={clinicalConsent} disabled={startingPayment} onChange={e => setClinicalConsent(e.target.checked)} />
                     <span>I request a virtual GP consultation and agree to share my patient details and consultation reason with the treating clinical service. I understand that R250 is the consultation fee and a prescription is not guaranteed.</span>
                   </label>
-                  <button type="button" style={button} disabled={locked || checkingPayment || startingPayment || checkoutStatus?.status !== "none" || !clinicalConsent || !consultReason.trim()} onClick={() => void startCheckout()}>
-                    {startingPayment ? "Opening Stripe…" : "Pay R250 via Stripe"}
+                  <button
+                    type="button"
+                    style={{
+                      ...button,
+                      opacity: checkingPayment || startingPayment ? 0.6 : 1,
+                      cursor: checkingPayment || startingPayment ? "wait" : "pointer",
+                    }}
+                    disabled={checkingPayment || startingPayment}
+                    onClick={() => void startCheckout(false)}
+                  >
+                    {startingPayment ? "Opening Stripe…" : checkingPayment ? "Checking payment status…" : "Pay R250 via Stripe"}
                   </button>
                   <p style={{ fontSize: 13, textAlign: "center" }}>Secure Stripe Checkout · Payment is confirmed by the server.</p>
                   {checkingPayment && <p role="status">Checking existing payment status…</p>}
@@ -1340,6 +1438,7 @@ function PatientDashboardForPatient({
           <button
             style={secondary}
             type="button"
+            disabled={startingPayment}
             onClick={() => setScreen("dashboard")}
           >
             Return to dashboard
@@ -1974,7 +2073,7 @@ function PatientDashboardForPatient({
         <button
           type="button"
           style={secondary}
-          disabled={locked}
+          disabled={locked || startingPayment}
           onClick={onBack}
         >
           Switch patient
