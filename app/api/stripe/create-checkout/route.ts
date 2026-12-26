@@ -1,8 +1,4 @@
-import {
-  createHash,
-  randomInt,
-  randomUUID,
-} from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 
 import {
   actor,
@@ -23,30 +19,6 @@ const kinds = [
   "follow_up",
 ];
 
-// Generate a stable replacement request ID.
-// Repeated clicks use the same replacement ID.
-
-function replacementId(previousId: string) {
-  const hex = createHash("sha256")
-    .update("calgpt-replacement:" + previousId)
-    .digest("hex")
-    .slice(0, 32)
-    .split("");
-
-  hex[12] = "4";
-  hex[16] = "8";
-
-  const value = hex.join("");
-
-  return [
-    value.slice(0, 8),
-    value.slice(8, 12),
-    value.slice(12, 16),
-    value.slice(16, 20),
-    value.slice(20, 32),
-  ].join("-");
-}
-
 // ============================================
 // CHECK PAYMENT STATUS
 // ============================================
@@ -65,7 +37,6 @@ export async function GET(req: Request) {
     }
 
     const params = new URL(req.url).searchParams;
-
     const id = params.get("id");
     const patientId = params.get("patientId");
 
@@ -74,142 +45,117 @@ export async function GET(req: Request) {
       (id !== null && !uuid(id))
     ) {
       return reply(
-        {
-          error: "Invalid consultation reference",
-        },
+        { error: "Invalid consultation reference" },
         400
       );
     }
 
     stage = "checkout mode";
 
-    const mode =
-      process.env.CALGPT_CHECKOUT_MODE?.trim();
+    const mode = process.env.CALGPT_CHECKOUT_MODE;
 
     if (mode !== "live" && mode !== "test") {
       return reply(
         {
           error:
-            "CALGPT_CHECKOUT_MODE must be live or test",
+            "CALGPT_CHECKOUT_MODE must be exactly live or test.",
         },
         503
       );
     }
 
+    // VERIFY CURRENT PATIENT OR CAREGIVER ACCESS
+
+    const { data: access, error: accessError } =
+      await a.client.rpc(
+        "calgpt_patient_demographics_v1",
+        { p_id: patientId }
+      );
+
+    if (
+      accessError ||
+      !Array.isArray(access?.profiles) ||
+      !access.profiles.some(
+        (p: { id: string }) => p.id === patientId
+      )
+    ) {
+      return reply(
+        { error: "Patient access unavailable" },
+        403
+      );
+    }
+
     stage = "Supabase payment lookup";
 
-    const db = admin();
-
-    let q = db
+    let q = admin()
       .from(TABLE)
       .select(
         "id,patient_id,payment_status,released_at,referral_code,consent_token,livemode,kind"
       )
       .eq("user_id", a.user.id)
-      .eq("patient_id", patientId)
-      .eq("livemode", mode === "live");
+      .eq("patient_id", patientId);
 
     if (id) {
       q = q.eq("id", id);
     } else {
       q = q
         .is("released_at", null)
-        .in("payment_status", [
-          "pending",
-          "paid",
-        ])
-        .order("created_at", {
-          ascending: false,
-        })
+        .in("payment_status", ["pending", "paid"])
+        .eq("livemode", mode === "live")
+        .order("created_at", { ascending: false })
         .limit(1);
     }
 
-    const { data, error } =
-      await q.maybeSingle();
+    const { data, error } = await q.maybeSingle();
 
     if (error) {
       console.error(
         "[CalGPT GET] Payment lookup failed",
-        error.code
+        { code: error.code || "DATABASE_ERROR" }
       );
 
       return reply(
         {
           error:
-            "Unable to retrieve payment status",
+            "Supabase payment lookup failed: " +
+            (error.code || "DATABASE_ERROR"),
         },
         503
       );
     }
 
     if (!data) {
-      return reply({
-        status: "none",
-      });
-    }
-
-    // Look for a replacement checkout when
-    // the requested consultation has expired.
-
-    let current = data;
-
-    for (
-      let attempt = 0;
-      current.payment_status === "expired" &&
-      attempt < 10;
-      attempt++
-    ) {
-      const nextId = replacementId(current.id);
-
-      const {
-        data: next,
-        error: nextError,
-      } = await db
-        .from(TABLE)
-        .select(
-          "id,patient_id,payment_status,released_at,referral_code,consent_token,livemode,kind"
-        )
-        .eq("id", nextId)
-        .eq("user_id", a.user.id)
-        .eq("patient_id", patientId)
-        .eq("livemode", mode === "live")
-        .maybeSingle();
-
-      if (nextError) throw nextError;
-
-      if (!next) break;
-
-      current = next;
+      return reply({ status: "none" });
     }
 
     return reply({
-      id: current.id,
+      id: data.id,
 
-      status: current.released_at
+      status: data.released_at
         ? "referred"
-        : current.payment_status,
+        : data.payment_status,
 
-      kind: current.kind,
+      kind: data.kind,
 
-      reference: current.referral_code,
+      reference: data.referral_code,
 
-      consentToken: current.released_at
-        ? current.consent_token
+      consentToken: data.released_at
+        ? data.consent_token
         : null,
 
-      test: !current.livemode,
+      test: !data.livemode,
     });
 
   } catch {
     console.error(
-      "[CalGPT GET] Failed at:",
+      "[CalGPT GET] Failed at stage:",
       stage
     );
 
     return reply(
       {
         error:
-          "Unable to check payment status at: " +
+          "Unable to check payment status. Failed at: " +
           stage,
       },
       503
@@ -234,24 +180,24 @@ export async function POST(req: Request) {
       );
     }
 
-    const b = await req
-      .json()
-      .catch(() => null);
+    const b = await req.json().catch(() => null);
 
     const resume = b?.resume === true;
-
-    const validConsent =
-      b?.consent === true &&
-      typeof b?.reason === "string" &&
-      b.reason.trim().length > 0 &&
-      b.reason.length <= 2000;
 
     if (
       !b ||
       !uuid(b.patientId) ||
       !uuid(b.requestId) ||
       !kinds.includes(b.kind) ||
-      (!resume && !validConsent)
+      (
+        !resume &&
+        (
+          b.consent !== true ||
+          typeof b.reason !== "string" ||
+          !b.reason.trim() ||
+          b.reason.length > 2000
+        )
+      )
     ) {
       return reply(
         {
@@ -262,12 +208,11 @@ export async function POST(req: Request) {
       );
     }
 
-    // ========================================
+    // ============================================
     // STRIPE AND CARESCRIBER CONFIGURATION
-    // ========================================
+    // ============================================
 
-    stage =
-      "Stripe and CareScriber configuration";
+    stage = "Stripe and CareScriber configuration";
 
     let cfg: ReturnType<typeof config>;
 
@@ -301,12 +246,12 @@ export async function POST(req: Request) {
       const safeMessage =
         allowedMessages.includes(message) ||
         allowedVariables.some(
-          (name) =>
+          name =>
             message ===
             "Missing configuration: " + name
         )
           ? message
-          : "Invalid Stripe or CareScriber configuration";
+          : "Invalid Stripe or CareScriber configuration.";
 
       console.error(
         "[CalGPT configuration]",
@@ -319,18 +264,16 @@ export async function POST(req: Request) {
       );
     }
 
-    // ========================================
-    // AUTHENTICATED PATIENT DEMOGRAPHICS
-    // ========================================
+    // ============================================
+    // RETRIEVE AUTHENTICATED PATIENT
+    // ============================================
 
     stage = "patient demographics";
 
     const { data: pdata, error: pe } =
       await a.client.rpc(
         "calgpt_patient_demographics_v1",
-        {
-          p_id: b.patientId,
-        }
+        { p_id: b.patientId }
       );
 
     const p = Array.isArray(pdata?.profiles)
@@ -340,391 +283,151 @@ export async function POST(req: Request) {
         )
       : null;
 
+    const age = Number(p?.age);
+
+    // ============================================
+    // ADULT AND CAREGIVER PATIENT ACCESS
+    // ============================================
+
+    const adultPatient =
+      Number.isFinite(age) &&
+      age >= 18 &&
+      !p?.guardian_name;
+
+    const caregiverPatient =
+      Number.isInteger(age) &&
+      age >= 12 &&
+      age <= 17 &&
+      Boolean(
+        p?.guardian_name &&
+        p?.relationship &&
+        p?.guardian_email
+      ) &&
+      String(p?.guardian_email)
+        .trim()
+        .toLowerCase() ===
+      String(a.user.email || "")
+        .trim()
+        .toLowerCase();
+
     if (
       pe ||
       !p ||
-      !Number.isFinite(Number(p.age)) ||
-      Number(p.age) < 18 ||
-      p.guardian_name ||
-      !a.user.email
+      !a.user.email ||
+      (!adultPatient && !caregiverPatient)
     ) {
       return reply(
         {
           error:
-            "Adult patient access required",
+            "Adult patient or registered caregiver access required",
         },
         403
       );
     }
 
-    const db = admin();
+    // ============================================
+    // VERIFY CAREGIVER RELATIONSHIP
+    // ============================================
 
-    let requestId = b.requestId;
-
-    let row: any = null;
-
-    let replacingExpired = false;
-
-    let ready = false;
-
-    // ========================================
-    // EXISTING PAYMENT AND EXPIRED RECOVERY
-    // ========================================
-
-    for (
-      let attempt = 0;
-      attempt < 10;
-      attempt++
-    ) {
-      stage = "existing payment lookup";
-
-      const {
-        data: prior,
-        error: priorErr,
-      } = await db
-        .from(TABLE)
-        .select("*")
-        .eq("id", requestId)
-        .maybeSingle();
-
-      if (priorErr) throw priorErr;
-
-      row = prior;
-
-      if (!row) {
-        ready = true;
-        break;
-      }
-
-      // Verify consultation ownership.
-
-      if (
-        row.user_id !== a.user.id ||
-        row.patient_id !== b.patientId ||
-        row.livemode !== cfg.live
-      ) {
-        return reply(
-          {
-            error:
-              "Invalid consultation reference",
-          },
-          409
-        );
-      }
-
-      // Never create another checkout for a
-      // consultation that has already been paid.
-
-      if (
-        row.released_at ||
-        row.paid_at ||
-        row.payment_status === "paid"
-      ) {
-        return reply(
-          {
-            id: row.id,
-
-            status: row.released_at
-              ? "referred"
-              : "paid",
-
-            error:
-              "This consultation has already been paid. Refresh payment status.",
-          },
-          409
-        );
-      }
-
-      if (
-        row.payment_status !== "pending" &&
-        row.payment_status !== "expired"
-      ) {
-        return reply(
-          {
-            error:
-              "Consultation requires payment reconciliation",
-          },
-          409
-        );
-      }
-
-      if (!row.stripe_session_id) {
-        if (
-          row.payment_status === "expired"
-        ) {
-          return reply(
-            {
-              error:
-                "Expired consultation requires reconciliation",
-            },
-            409
-          );
-        }
-
-        ready = true;
-        break;
-      }
-
-      // ======================================
-      // VERIFY EXISTING STRIPE SESSION
-      // ======================================
-
-      stage = "existing Stripe session";
-
-      let existing =
-        await cfg.stripe.checkout.sessions.retrieve(
-          row.stripe_session_id
-        );
-
-      if (
-        existing.livemode !== cfg.live ||
-        existing.client_reference_id !==
-          row.id ||
-        existing.metadata?.source !==
-          "calgpt" ||
-        existing.metadata?.referral_id !==
-          row.id ||
-        existing.mode !== "payment"
-      ) {
-        return reply(
-          {
-            error:
-              "Stripe session reference mismatch",
-          },
-          409
-        );
-      }
-
-      // Never reopen a completed checkout.
-
-      if (
-        existing.status === "complete" ||
-        existing.payment_status === "paid" ||
-        existing.payment_status ===
-          "no_payment_required"
-      ) {
-        return reply(
-          {
-            id: row.id,
-
-            status: "processing",
-
-            error:
-              "Payment is being reconciled. Refresh payment status. Do not pay again.",
-          },
-          409
-        );
-      }
-
-      // Resume a valid coupon-enabled checkout.
-
-      if (
-        row.payment_status === "pending" &&
-        existing.status === "open" &&
-        existing.payment_status === "unpaid" &&
-        existing.allow_promotion_codes === true &&
-        existing.url
-      ) {
-        return reply({
-          url: existing.url,
-          id: row.id,
-          test: !cfg.live,
-        });
-      }
-
-      // Expire old unpaid Stripe sessions
-      // that do not support promotion codes.
-
-      if (
-        row.payment_status === "pending" &&
-        existing.status === "open" &&
-        existing.payment_status === "unpaid" &&
-        existing.allow_promotion_codes !== true
-      ) {
-        stage =
-          "expiring old Stripe checkout";
-
-        try {
-          existing =
-            await cfg.stripe.checkout.sessions.expire(
-              existing.id
-            );
-
-        } catch {
-          existing =
-            await cfg.stripe.checkout.sessions.retrieve(
-              existing.id
-            );
-        }
-      }
-
-      // Only replace a confirmed expired
-      // and unpaid Stripe checkout.
-
-      if (
-        existing.status !== "expired" ||
-        existing.payment_status !== "unpaid"
-      ) {
-        return reply(
-          {
-            id: row.id,
-
-            error:
-              "Checkout requires reconciliation. Do not pay again if charged.",
-          },
-          409
-        );
-      }
-
-      // Preserve old payment record.
-
-      stage = "recording expired checkout";
-
-      if (
-        row.payment_status === "pending"
-      ) {
-        const {
-          data: expired,
-          error: expireError,
-        } = await db
-          .from(TABLE)
-          .update({
-            payment_status: "expired",
-          })
-          .eq("id", row.id)
-          .eq(
-            "stripe_session_id",
-            existing.id
-          )
-          .eq("payment_status", "pending")
-          .is("paid_at", null)
-          .is("released_at", null)
+    if (caregiverPatient) {
+      const { data: link, error: linkError } =
+        await admin()
+          .from("calgpt_profiles")
           .select("id")
+          .eq("id", b.patientId)
+          .eq("guardian_user_id", a.user.id)
+          .is("user_id", null)
+          .is("guardian_revoked_at", null)
+          .not("guardian_consented_at", "is", null)
           .maybeSingle();
 
-        if (expireError) throw expireError;
-
-        if (!expired) {
-          const {
-            data: latest,
-            error: latestError,
-          } = await db
-            .from(TABLE)
-            .select(
-              "payment_status,paid_at,released_at"
-            )
-            .eq("id", row.id)
-            .single();
-
-          if (latestError) throw latestError;
-
-          if (
-            latest.payment_status !==
-              "expired" ||
-            latest.paid_at ||
-            latest.released_at
-          ) {
-            return reply(
-              {
-                error:
-                  "Payment status changed. Refresh before continuing.",
-              },
-              409
-            );
-          }
-        }
+      if (linkError || !link) {
+        return reply(
+          {
+            error: "Active caregiver access required",
+          },
+          403
+        );
       }
 
-      // Generate a fresh, stable checkout ID.
+      // Prevent live charges until the downstream
+      // caregiver referral integration is verified.
 
-      requestId = replacementId(row.id);
+      if (
+        cfg.live &&
+        process.env.CALGPT_CAREGIVER_REFERRAL_VERIFIED
+          !== "true"
+      ) {
+        return reply(
+          {
+            error:
+              "Caregiver booking is not yet enabled for live payments.",
+          },
+          503
+        );
+      }
 
-      replacingExpired = true;
-
-      row = null;
+      if (
+        !resume &&
+        b.caregiverAuthorisation !== true
+      ) {
+        return reply(
+          {
+            error:
+              "Caregiver booking authorisation required",
+          },
+          400
+        );
+      }
     }
 
-    if (!ready) {
+    const consentVersion = caregiverPatient
+      ? "gp-caregiver-booking-v1"
+      : "gp-referral-v1";
+
+    // ============================================
+    // EXISTING PAYMENT RECORD
+    // ============================================
+
+    stage = "existing payment lookup";
+
+    const db = admin();
+
+    const { data: prior, error: priorErr } =
+      await db
+        .from(TABLE)
+        .select("*")
+        .eq("id", b.requestId)
+        .maybeSingle();
+
+    if (priorErr) throw priorErr;
+
+    let row = prior;
+
+    if (
+      row &&
+      (
+        row.user_id !== a.user.id ||
+        row.patient_id !== b.patientId ||
+        row.livemode !== cfg.live ||
+        row.consent_version !== consentVersion
+      )
+    ) {
       return reply(
-        {
-          error:
-            "Too many expired checkout references. Reconciliation required.",
-        },
+        { error: "Invalid consultation reference" },
         409
       );
     }
 
-    // ========================================
-    // CREATE NEW CONSULTATION RECORD
-    // ========================================
+    // ============================================
+    // CREATE CONSULTATION PAYMENT RECORD
+    // ============================================
 
     if (!row) {
-      if (resume && !replacingExpired) {
+      if (resume) {
         return reply(
-          {
-            error:
-              "Pending consultation not found",
-          },
+          { error: "Pending consultation not found" },
           404
-        );
-      }
-
-      // Require fresh consent before creating
-      // a replacement consultation.
-
-      if (!validConsent) {
-        return reply(
-          {
-            status: "expired",
-
-            code: "NEW_CHECKOUT_REQUIRED",
-
-            error:
-              "Previous checkout expired. Complete consultation details and consent again.",
-          },
-          409
-        );
-      }
-
-      // Check for another unresolved payment
-      // belonging to the same patient.
-
-      stage = "checking unresolved payments";
-
-      const {
-        data: unresolved,
-        error: unresolvedError,
-      } = await db
-        .from(TABLE)
-        .select("id,payment_status")
-        .eq("user_id", a.user.id)
-        .eq("patient_id", b.patientId)
-        .eq("livemode", cfg.live)
-        .is("released_at", null)
-        .in("payment_status", [
-          "pending",
-          "paid",
-        ])
-        .neq("id", requestId)
-        .limit(1)
-        .maybeSingle();
-
-      if (unresolvedError) {
-        throw unresolvedError;
-      }
-
-      if (unresolved) {
-        return reply(
-          {
-            id: unresolved.id,
-
-            status:
-              unresolved.payment_status,
-
-            error:
-              "An existing consultation requires attention. Refresh payment status.",
-          },
-          409
         );
       }
 
@@ -734,12 +437,14 @@ export async function POST(req: Request) {
 
       if (!name) {
         return reply(
-          {
-            error: "Patient name missing",
-          },
+          { error: "Patient name missing" },
           400
         );
       }
+
+      // ============================================
+      // PATIENT AND CAREGIVER DETAILS
+      // ============================================
 
       const snapshot = cfg.live
         ? {
@@ -755,17 +460,50 @@ export async function POST(req: Request) {
               String(p.mobile || ""),
 
             email: a.user.email,
+
+            ...(caregiverPatient
+              ? {
+                  contact_role: "caregiver",
+
+                  guardian_name: p.guardian_name,
+
+                  guardian_relationship:
+                    p.relationship,
+
+                  guardian_email: p.guardian_email,
+
+                  clinical_consent_pending: true,
+                }
+              : {}),
           }
         : {
             full_name: "Test Patient",
 
-            dob: "1990-01-01",
+            dob: caregiverPatient
+              ? `${new Date().getUTCFullYear() - 15}-01-01`
+              : "1990-01-01",
 
             gender: "Not specified",
 
             mobile: "0000000000",
 
             email: "test@example.invalid",
+
+            ...(caregiverPatient
+              ? {
+                  contact_role: "caregiver",
+
+                  guardian_name: "Test Caregiver",
+
+                  guardian_relationship:
+                    "Legal guardian",
+
+                  guardian_email:
+                    "test@example.invalid",
+
+                  clinical_consent_pending: true,
+                }
+              : {}),
           };
 
       stage = "payment record creation";
@@ -773,22 +511,20 @@ export async function POST(req: Request) {
       const { data, error } = await db
         .from(TABLE)
         .insert({
-          id: requestId,
+          id: b.requestId,
 
           user_id: a.user.id,
 
           patient_id: b.patientId,
 
           referral_code:
-            "CG-" +
-            randomUUID().toUpperCase(),
+            "CG-" + randomUUID().toUpperCase(),
 
           consent_token: String(
             randomInt(100000, 1000000)
           ),
 
-          consent_version:
-            "gp-referral-v1",
+          consent_version: consentVersion,
 
           patient_snapshot: snapshot,
 
@@ -805,82 +541,48 @@ export async function POST(req: Request) {
 
       if (error || !data) {
         if (error?.code === "23505") {
-          const {
-            data: concurrent,
-            error: concurrentError,
-          } = await db
-            .from(TABLE)
-            .select("*")
-            .eq("id", requestId)
-            .eq("user_id", a.user.id)
-            .eq("patient_id", b.patientId)
-            .eq("livemode", cfg.live)
-            .maybeSingle();
-
-          if (concurrentError) {
-            throw concurrentError;
-          }
-
-          if (!concurrent) {
-            return reply(
-              {
-                error:
-                  "A consultation is already pending. Refresh payment status.",
-              },
-              409
-            );
-          }
-
-          row = concurrent;
-
-        } else {
-          throw (
-            error ||
-            new Error("Insert failed")
+          return reply(
+            {
+              error:
+                "A checkout is already pending. Resume it before paying again.",
+            },
+            409
           );
         }
 
-      } else {
-        row = data;
+        throw error || Error("Insert failed");
       }
+
+      row = data;
     }
 
-    // ========================================
-    // FINAL DUPLICATE PAYMENT PROTECTION
-    // ========================================
+    // ============================================
+    // PREVENT DUPLICATE PAYMENTS
+    // ============================================
 
-    if (
-      !row ||
-      row.payment_status !== "pending" ||
-      row.paid_at ||
-      row.released_at
-    ) {
+    if (row.payment_status !== "pending") {
       return reply(
         {
           error:
-            "This consultation is no longer awaiting payment. Refresh payment status.",
+            "This consultation is no longer awaiting payment",
         },
         409
       );
     }
 
-    if (row.stripe_session_id) {
-      stage = "checking concurrent checkout";
+    // ============================================
+    // CHECK EXISTING STRIPE SESSION
+    // ============================================
 
-      const existing =
+    if (row.stripe_session_id) {
+      stage = "existing Stripe session";
+
+      let existing =
         await cfg.stripe.checkout.sessions.retrieve(
           row.stripe_session_id
         );
 
       if (
-        existing.livemode === cfg.live &&
-        existing.client_reference_id ===
-          row.id &&
-        existing.metadata?.source ===
-          "calgpt" &&
-        existing.metadata?.referral_id ===
-          row.id &&
-        existing.mode === "payment" &&
         existing.status === "open" &&
         existing.payment_status === "unpaid" &&
         existing.allow_promotion_codes === true &&
@@ -893,51 +595,96 @@ export async function POST(req: Request) {
         });
       }
 
+      // Expire old unpaid sessions that do not
+      // support promotional codes.
+
+      if (
+        existing.status === "open" &&
+        existing.payment_status === "unpaid" &&
+        existing.allow_promotion_codes !== true
+      ) {
+        stage = "expiring old Stripe session";
+
+        try {
+          existing =
+            await cfg.stripe.checkout.sessions.expire(
+              existing.id
+            );
+
+        } catch {
+          existing =
+            await cfg.stripe.checkout.sessions.retrieve(
+              existing.id
+            );
+        }
+      }
+
+      if (
+        existing.status === "expired" &&
+        existing.payment_status === "unpaid"
+      ) {
+        stage = "updating expired checkout";
+
+        const { error } = await db
+          .from(TABLE)
+          .update({
+            payment_status: "expired",
+          })
+          .eq("id", row.id)
+          .eq("stripe_session_id", existing.id)
+          .eq("payment_status", "pending");
+
+        if (error) throw error;
+
+        return reply(
+          {
+            status: "expired",
+
+            error:
+              "Old unpaid checkout expired. Refresh payment status and start a new consultation checkout.",
+          },
+          409
+        );
+      }
+
       return reply(
         {
           error:
-            "Existing checkout requires reconciliation. Refresh payment status.",
+            "Checkout cannot be resumed. Refresh payment status. Do not pay again if charged.",
         },
         409
       );
     }
 
-    const age =
-      Date.now() -
-      Date.parse(row.created_at);
+    // PREVENT UNSAFE REUSE OF IDEMPOTENCY KEYS
 
     if (
-      !Number.isFinite(age) ||
-      age > 23 * 3600000
+      Date.now() - Date.parse(row.created_at) >
+      23 * 3600000
     ) {
       return reply(
         {
           error:
-            "Checkout requires reconciliation before retrying",
+            "Checkout needs reconciliation before retrying",
         },
         409
       );
     }
 
-    // ========================================
-    // CREATE STRIPE CHECKOUT
-    // R250 WITH COUPON FIELD
-    // ========================================
+    // ============================================
+    // CREATE STRIPE CHECKOUT - R250
+    // ============================================
 
-    stage = "Stripe checkout creation";
+    stage = "Stripe checkout session creation";
 
     const session =
       await cfg.stripe.checkout.sessions.create(
         {
           mode: "payment",
 
-          // ENABLE PROMOTION CODE FIELD
-
           allow_promotion_codes: true,
 
-          payment_method_types: [
-            "card",
-          ],
+          payment_method_types: ["card"],
 
           line_items: [
             {
@@ -976,75 +723,45 @@ export async function POST(req: Request) {
         },
 
         {
-          idempotencyKey:
-            "calgpt-" + row.id,
+          idempotencyKey: "calgpt-" + row.id,
         }
       );
 
     if (!session.url) {
-      throw new Error(
-        "Stripe checkout URL missing"
-      );
+      throw Error("No checkout URL");
     }
 
-    // ========================================
+    // ============================================
     // SAVE STRIPE SESSION REFERENCE
-    // ========================================
+    // ============================================
 
-    stage =
-      "saving Stripe session reference";
+    stage = "saving Stripe session reference";
 
-    const {
-      data: saved,
-      error: saveErr,
-    } = await db
+    const { error: saveErr } = await db
       .from(TABLE)
       .update({
         stripe_session_id: session.id,
       })
       .eq("id", row.id)
-      .eq("payment_status", "pending")
-      .is("paid_at", null)
-      .is("released_at", null)
-      .or(
-        "stripe_session_id.is.null,stripe_session_id.eq." +
-          session.id
-      )
-      .select("id")
-      .maybeSingle();
+      .eq("payment_status", "pending");
 
     if (saveErr) throw saveErr;
 
-    if (!saved) {
-      return reply(
-        {
-          error:
-            "Payment status changed. Refresh before continuing.",
-        },
-        409
-      );
-    }
-
-    // ========================================
-    // REDIRECT TO STRIPE
-    // ========================================
+    // ============================================
+    // REDIRECT PATIENT TO STRIPE
+    // ============================================
 
     return reply({
       url: session.url,
 
       id: row.id,
 
-      status: "pending",
-
-      replacedExpiredCheckout:
-        replacingExpired,
-
       test: !cfg.live,
     });
 
   } catch {
     console.error(
-      "[CalGPT POST] Failed at:",
+      "[CalGPT POST] Failed at stage:",
       stage
     );
 
