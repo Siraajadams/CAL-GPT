@@ -403,7 +403,8 @@ export default function AccountPage() {
 
     const sb = createClient(url, key, {
       auth: {
-        persistSession: false,
+        persistSession: true,
+        storage: window.sessionStorage,
         autoRefreshToken: true,
         detectSessionInUrl: true,
         flowType: "implicit",
@@ -484,6 +485,7 @@ export default function AccountPage() {
           throw new Error("Missing account status");
         }
 
+        if (status.data.state === "guardian_requested") setKind("guardian");
         applyAccess(status.data as Access);
 
       } catch {
@@ -817,6 +819,7 @@ export default function AccountPage() {
     setBusy(true);
 
     try {
+      window.sessionStorage.removeItem("calgpt.selectedDependent");
       await client?.auth.signOut({
         scope: "local",
       });
@@ -912,7 +915,9 @@ export default function AccountPage() {
 
           {/* PASSWORD RESET SCREEN */}
 
-          {mode === "reset" ? (
+          {busy && !signedIn && !access && mode === "login" ? (
+            <p role="status">Restoring your CalGPT session...</p>
+          ) : mode === "reset" ? (
             <>
               <h1>Reset password</h1>
 
@@ -1828,6 +1833,15 @@ function TeenRegistration({
 
         if (!cancelled) {
           setRecords(data.profiles);
+          const params = new URLSearchParams(window.location.search);
+          if (params.get("consultation_id") &&
+              ["return", "cancelled"].includes(params.get("payment") || "")) {
+            const savedId = window.sessionStorage.getItem("calgpt.selectedDependent");
+            const restored = (data.profiles as PatientRecord[]).find(
+              (p) => p.id === savedId
+            );
+            if (restored) setSelected(restored);
+          }
         }
 
       } catch {
@@ -1901,6 +1915,7 @@ function TeenRegistration({
         p,
       ]);
 
+      window.sessionStorage.setItem("calgpt.selectedDependent", p.id);
       setSelected(p);
       setFirst("");
       setSurname("");
@@ -1951,6 +1966,7 @@ function TeenRegistration({
         (prev || []).filter((r) => r.id !== p.id)
       );
 
+      window.sessionStorage.removeItem("calgpt.selectedDependent");
       setSelected(null);
 
       setMessage(
@@ -1981,6 +1997,7 @@ function TeenRegistration({
           client={client}
           busy={busy}
           onBack={() => {
+            window.sessionStorage.removeItem("calgpt.selectedDependent");
             setSelected(null);
             setMessage("");
           }}
@@ -2042,6 +2059,7 @@ function TeenRegistration({
             type="button"
             style={button}
             onClick={() => {
+              window.sessionStorage.setItem("calgpt.selectedDependent", p.id);
               setSelected(p);
               setMessage("");
             }}
