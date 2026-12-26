@@ -318,6 +318,8 @@ function PatientDashboardForPatient({
   client, patient, onBack, onWithdraw, busy: parentBusy = false,
 }: DashboardProps) {
   const adult = patient.age >= 18 && !patient.guardian_name;
+  const caregiverConsultation = patient.age >= 12 && patient.age <= 17 && Boolean(patient.guardian_name && patient.guardian_email && patient.relationship);
+  const canConsult = adult || caregiverConsultation;
 
   const [screen, setScreen] =
     useState<Screen>("dashboard");
@@ -418,7 +420,7 @@ function PatientDashboardForPatient({
   }
 
   async function refreshCheckout(id?: string) {
-    if (!adult || statusInFlight.current || checkoutInFlight.current) return;
+    if (!canConsult || statusInFlight.current || checkoutInFlight.current) return;
     statusInFlight.current = true;
     setCheckingPayment(true);
     setCheckoutError("");
@@ -457,8 +459,8 @@ function PatientDashboardForPatient({
     if (checkoutInFlight.current || statusInFlight.current) return;
     setCheckoutError("");
 
-    if (!adult) {
-      setCheckoutError("Adult patient access is required.");
+    if (!canConsult) {
+      setCheckoutError("Patient or registered caregiver access is required.");
       return;
     }
     if (locked) {
@@ -510,6 +512,7 @@ function PatientDashboardForPatient({
           kind: resume ? current.kind || kind : kind,
           reason: consultReason.trim(),
           consent: clinicalConsent,
+          caregiverAuthorisation: caregiverConsultation && clinicalConsent,
           resume,
         }),
       });
@@ -559,13 +562,13 @@ function PatientDashboardForPatient({
   }
 
   useEffect(() => {
-    if (adult && returnReference()) {
+    if (canConsult && returnReference()) {
       setScreen("consultation");
       void refreshCheckout(returnReference());
     }
     // The dashboard is keyed by patient ID.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [patient.id, adult]);
+  }, [patient.id, canConsult]);
 
   const locked = busy || parentBusy;
   const diaryReady = history?.enabled === true;
@@ -1286,7 +1289,7 @@ function PatientDashboardForPatient({
           disabled={locked || startingPayment || checkingPayment}
           onClick={() => {
             setScreen("consultation");
-            if (adult) void refreshCheckout(returnReference() || checkoutStatus?.id);
+            if (canConsult) void refreshCheckout(returnReference() || checkoutStatus?.id);
           }}
         >
           Doctor consultation · R250
@@ -1374,10 +1377,11 @@ function PatientDashboardForPatient({
           </p>
 
           <p>Patient: {patient.full_name}</p>
-          {!adult ? (
-            <p>Caregiver-assisted payment is not connected yet. Contact the clinical service for a teen consultation.</p>
+          {!canConsult ? (
+            <p>A registered caregiver or adult patient account is required for payment.</p>
           ) : (
             <>
+              {caregiverConsultation && <p>Caregiver-assisted booking for {patient.full_name}. The doctor will confirm applicable consent and confidentiality before providing care.</p>}
               {checkoutError && <p role="alert" style={{ color: "#a12622" }}>{checkoutError}</p>}
               {checkoutStatus?.status === "referred" ? (
                 <div role="status">
@@ -1404,7 +1408,7 @@ function PatientDashboardForPatient({
                   <label>Consultation type
                     <select style={input} value={kind} disabled={startingPayment} onChange={e => setKind(e.target.value as ConsultationKind)}>
                       <option value="new_gp">New GP consultation</option>
-                      <option value="prescription_review">Prescription consultation (including GLP-1 if clinically appropriate)</option>
+                      <option value="prescription_review">{adult ? "Prescription consultation (including GLP-1 if clinically appropriate)" : "Medication review with a GP"}</option>
                       <option value="follow_up">GP follow-up</option>
                     </select>
                   </label>
@@ -1413,7 +1417,7 @@ function PatientDashboardForPatient({
                   </label>
                   <label style={{ display: "flex", gap: 10, alignItems: "flex-start", margin: "12px 0" }}>
                     <input type="checkbox" checked={clinicalConsent} disabled={startingPayment} onChange={e => setClinicalConsent(e.target.checked)} />
-                    <span>I request a virtual GP consultation and agree to share my patient details and consultation reason with the treating clinical service. I understand that R250 is the consultation fee and a prescription is not guaranteed.</span>
+                    <span>{caregiverConsultation ? "I am authorised to request this booking for the selected teen. I agree to share the minimum booking details with the clinical service and understand that the doctor will confirm the teen’s applicable clinical consent and confidentiality. R250 is the consultation fee, not a guarantee of a prescription." : "I request a virtual GP consultation and agree to share my patient details and consultation reason with the treating clinical service. I understand that R250 is the consultation fee and a prescription is not guaranteed."}</span>
                   </label>
                   <button
                     type="button"
@@ -1422,10 +1426,10 @@ function PatientDashboardForPatient({
                       opacity: checkingPayment || startingPayment ? 0.6 : 1,
                       cursor: checkingPayment || startingPayment ? "wait" : "pointer",
                     }}
-                    disabled={checkingPayment || startingPayment}
+                    disabled={checkingPayment || startingPayment || locked || !clinicalConsent || !consultReason.trim()}
                     onClick={() => void startCheckout(false)}
                   >
-                    {startingPayment ? "Opening Stripe…" : checkingPayment ? "Checking payment status…" : "Pay R250 via Stripe"}
+                    {startingPayment ? "Opening Stripe…" : checkingPayment ? "Checking payment status…" : caregiverConsultation ? "Pay R250 as caregiver" : "Pay R250 via Stripe"}
                   </button>
                   <p style={{ fontSize: 13, textAlign: "center" }}>Secure Stripe Checkout · Payment is confirmed by the server.</p>
                   {checkingPayment && <p role="status">Checking existing payment status…</p>}
