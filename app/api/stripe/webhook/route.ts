@@ -116,7 +116,7 @@ export async function POST(req: Request) {
       return reply({ received: true });
     }
 
-    // Validate the completed Stripe checkout.
+    // VALIDATE PAYMENT
 
     stage = "payment_validation";
 
@@ -159,7 +159,7 @@ export async function POST(req: Request) {
       );
     }
 
-    // Extract the Stripe promotion code.
+    // PROMOTION AND VOUCHER SUPPORT
 
     const promotion =
       session.discounts?.[0]?.promotion_code;
@@ -173,9 +173,6 @@ export async function POST(req: Request) {
       total === 0 &&
       discount === AMOUNT &&
       Boolean(promotionCodeId);
-
-    // A fully discounted consultation may have
-    // no payment intent.
 
     const paymentIntent =
       typeof session.payment_intent === "string"
@@ -230,7 +227,7 @@ export async function POST(req: Request) {
       referral.paid_at ||
       new Date(event.created * 1000).toISOString();
 
-    // Record the actual Stripe settlement.
+    // RECORD PAYMENT
 
     stage = "record_payment";
 
@@ -263,7 +260,7 @@ export async function POST(req: Request) {
       );
     }
 
-    // Prevent concurrent referral delivery.
+    // PREVENT DUPLICATE REFERRALS
 
     stage = "claim_referral";
 
@@ -334,6 +331,74 @@ export async function POST(req: Request) {
         );
       }
 
+      // ADULT AND CAREGIVER BOOKINGS
+
+      const caregiver =
+        referral.consent_version ===
+        "gp-caregiver-booking-v1";
+
+      if (
+        !caregiver &&
+        referral.consent_version !==
+          "gp-referral-v1"
+      ) {
+        throw new Error("Unknown consent version");
+      }
+
+      if (caregiver) {
+        stage = "caregiver_authorisation";
+
+        if (
+          patient.contact_role !== "caregiver" ||
+          patient.clinical_consent_pending !== true ||
+          !String(patient.guardian_name || "").trim() ||
+          !String(
+            patient.guardian_relationship || ""
+          ).trim() ||
+          !String(patient.guardian_email || "").trim() ||
+          String(patient.guardian_email)
+            .trim()
+            .toLowerCase() !==
+            String(patient.email || "")
+              .trim()
+              .toLowerCase()
+        ) {
+          throw new Error(
+            "Incomplete caregiver booking record"
+          );
+        }
+
+        const { data: link, error: linkError } =
+          await db
+            .from("calgpt_profiles")
+            .select("id")
+            .eq("id", referral.patient_id)
+            .eq("guardian_user_id", referral.user_id)
+            .is("user_id", null)
+            .is("guardian_revoked_at", null)
+            .not("guardian_consented_at", "is", null)
+            .maybeSingle();
+
+        if (linkError || !link) {
+          throw new Error(
+            "Caregiver authorisation requires review"
+          );
+        }
+
+        if (
+          cfg.live &&
+          process.env
+            .CALGPT_CAREGIVER_REFERRAL_VERIFIED !==
+            "true"
+        ) {
+          throw new Error(
+            "Caregiver referral release is disabled"
+          );
+        }
+      }
+
+      stage = "prepare_referral";
+
       const [firstName, ...surnameParts] =
         String(patient.full_name)
           .trim()
@@ -355,11 +420,15 @@ export async function POST(req: Request) {
         consultationTypes[referral.kind] ||
         "GP consultation";
 
+      // CARESCRIBER REFERRAL PAYLOAD
+
       const payload = {
         referralCode: referral.referral_code,
 
         consentToken: referral.consent_token,
-        consent_given: true,
+
+        consent_given: caregiver ? null : true,
+
         consent_at: referral.consent_at,
         consent_version: referral.consent_version,
 
@@ -367,10 +436,38 @@ export async function POST(req: Request) {
         patientSurname: surname,
         patientName: patient.full_name,
 
-        patientEmail: patient.email,
-        patientMobile: patient.mobile,
+        patientEmail: caregiver
+          ? null
+          : patient.email,
+
+        patientMobile: caregiver
+          ? null
+          : patient.mobile,
+
         dateOfBirth: patient.dob,
         gender: patient.gender,
+
+        ...(caregiver
+          ? {
+              contactRole: "caregiver",
+
+              caregiverName:
+                patient.guardian_name,
+
+              caregiverRelationship:
+                patient.guardian_relationship,
+
+              caregiverEmail:
+                patient.guardian_email,
+
+              bookingAuthorisationGiven: true,
+
+              bookingAuthorisedAt:
+                referral.consent_at,
+
+              clinicalConsentPending: true,
+            }
+          : {}),
 
         consultationReason:
           consultationType +
@@ -399,7 +496,7 @@ export async function POST(req: Request) {
         test: !cfg.live,
       };
 
-      // Deliver the settled consultation.
+      // SEND REFERRAL TO CARESCRIBER
 
       stage = "carescriber_delivery";
 
@@ -434,7 +531,14 @@ export async function POST(req: Request) {
 
       if (
         !response.ok ||
-        result?.success !== true
+        result?.success !== true ||
+        (
+          caregiver &&
+          (
+            result?.contactRole !== "caregiver" ||
+            result?.clinicalConsentPending !== true
+          )
+        )
       ) {
         console.error(
           "CareScriber delivery failed",
@@ -446,7 +550,7 @@ export async function POST(req: Request) {
         );
       }
 
-      // Record successful inbox delivery.
+      // CONFIRM REFERRAL DELIVERY
 
       stage = "confirm_release";
 
