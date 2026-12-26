@@ -1,3 +1,4 @@
+
 import { randomUUID } from "node:crypto";
 import type Stripe from "stripe";
 
@@ -62,6 +63,8 @@ export async function POST(req: Request) {
   }
 
   let stage = "session_validation";
+  let receiverStatus: number | null = null;
+  let receiverFailure: string | null = null;
 
   try {
     const session =
@@ -116,7 +119,9 @@ export async function POST(req: Request) {
       return reply({ received: true });
     }
 
+    // ==========================================
     // VALIDATE PAYMENT
+    // ==========================================
 
     stage = "payment_validation";
 
@@ -159,7 +164,9 @@ export async function POST(req: Request) {
       );
     }
 
+    // ==========================================
     // PROMOTION AND VOUCHER SUPPORT
+    // ==========================================
 
     const promotion =
       session.discounts?.[0]?.promotion_code;
@@ -227,7 +234,9 @@ export async function POST(req: Request) {
       referral.paid_at ||
       new Date(event.created * 1000).toISOString();
 
+    // ==========================================
     // RECORD PAYMENT
+    // ==========================================
 
     stage = "record_payment";
 
@@ -260,7 +269,9 @@ export async function POST(req: Request) {
       );
     }
 
+    // ==========================================
     // PREVENT DUPLICATE REFERRALS
+    // ==========================================
 
     stage = "claim_referral";
 
@@ -331,7 +342,9 @@ export async function POST(req: Request) {
         );
       }
 
+      // ========================================
       // ADULT AND CAREGIVER BOOKINGS
+      // ========================================
 
       const caregiver =
         referral.consent_version ===
@@ -420,7 +433,9 @@ export async function POST(req: Request) {
         consultationTypes[referral.kind] ||
         "GP consultation";
 
+      // ========================================
       // CARESCRIBER REFERRAL PAYLOAD
+      // ========================================
 
       const payload = {
         referralCode: referral.referral_code,
@@ -496,7 +511,9 @@ export async function POST(req: Request) {
         test: !cfg.live,
       };
 
+      // ========================================
       // SEND REFERRAL TO CARESCRIBER
+      // ========================================
 
       stage = "carescriber_delivery";
 
@@ -521,13 +538,21 @@ export async function POST(req: Request) {
 
           cache: "no-store",
 
+          redirect: "error",
+
           signal: AbortSignal.timeout(20000),
         }
       );
 
+      receiverStatus = response.status;
+
       const result = await response
         .json()
         .catch(() => null);
+
+      // ========================================
+      // CARESCRIBER DELIVERY DIAGNOSTICS
+      // ========================================
 
       if (
         !response.ok ||
@@ -540,9 +565,29 @@ export async function POST(req: Request) {
           )
         )
       ) {
+        receiverFailure = !response.ok
+          ? ({
+              400: "validation",
+              401: "authentication",
+              403: "forbidden",
+              404: "endpoint_not_found",
+              409: "conflict",
+              429: "rate_limit",
+              503: "receiver_unavailable",
+            } as Record<number, string>)[
+              response.status
+            ] || "http_error"
+          : result?.success !== true
+            ? "missing_success_acknowledgement"
+            : "caregiver_acknowledgement_mismatch";
+
         console.error(
           "CareScriber delivery failed",
-          { status: response.status }
+          {
+            status: receiverStatus,
+            category: receiverFailure,
+            eventId: event.id,
+          }
         );
 
         throw new Error(
@@ -550,7 +595,9 @@ export async function POST(req: Request) {
         );
       }
 
+      // ========================================
       // CONFIRM REFERRAL DELIVERY
+      // ========================================
 
       stage = "confirm_release";
 
@@ -593,6 +640,10 @@ export async function POST(req: Request) {
       throw err;
     }
 
+    // ==========================================
+    // SUCCESSFUL PAYMENT AND REFERRAL
+    // ==========================================
+
     return reply({
       received: true,
       paymentStatus: "paid",
@@ -602,17 +653,49 @@ export async function POST(req: Request) {
       released: true,
     });
 
-  } catch {
+  } catch (err) {
+
+    // ==========================================
+    // DETAILED FAILURE RESPONSE
+    // ==========================================
+
+    if (
+      stage === "carescriber_delivery" &&
+      !receiverFailure
+    ) {
+      receiverFailure =
+        err instanceof Error &&
+        (
+          err.name === "TimeoutError" ||
+          err.name === "AbortError"
+        )
+          ? "timeout"
+          : "network_or_redirect_failure";
+    }
+
     console.error(
       "CalGPT webhook processing failed",
-      { stage, eventId: event.id }
+      {
+        stage,
+        eventId: event.id,
+        receiverStatus,
+        receiverFailure,
+      }
     );
 
     return reply(
       {
         error:
           "Payment/referral processing requires retry",
+
         stage,
+
+        ...(stage === "carescriber_delivery"
+          ? {
+              receiverStatus,
+              receiverFailure,
+            }
+          : {}),
       },
       503
     );
