@@ -252,21 +252,12 @@ export default function AccountPage() {
 
   // EMAIL CONFIRMATION URL
 
-  function confirmationUrl() {
-    const url = new URL(
-      "/account",
-      window.location.origin
-    );
-
-    url.searchParams.set("mode", "login");
-
-    url.searchParams.set(
-      "kind",
-      kind === "guardian" ? "guardian" : "adult"
-    );
-
-    return url.toString();
-  }
+  
+function confirmationUrl() {
+  return kind === "guardian"
+    ? "https://cal-gpt.com/account?mode=login&kind=guardian"
+    : "https://cal-gpt.com/account?mode=login&kind=adult";
+}
 
   // SHOW CONFIRMATION SCREEN AFTER REGISTRATION
 
